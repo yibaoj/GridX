@@ -5,7 +5,7 @@ import {GeoJsonLayer,ColumnLayer,ScatterplotLayer} from '@deck.gl/layers';
 import {Plus,Minus,Compass,RotateCcw} from 'lucide-react';
 import type {FeatureCollection} from 'geojson';
 import type {GeoFeature,MapSettings,Summary,Bootstrap} from './types';
-import {duration,featureId,format,request,valueUnit} from './data';
+import {duration,featureId,format,networkVoltageLabel,request,valueUnit} from './data';
 import {featureColor,pointFillColor,pointRadius} from './mapStyle';
 import {isStandardGeneration} from './geometry';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -72,6 +72,6 @@ export default function MapCanvas(props:MapProps){
   return <div className="map-canvas" data-renderer="webgl">{basemapToggle}<div ref={ref} className="map-host" role="region" aria-label="交互式电力地图"/>
     <div className="map-attribution">行政边界 · 本地导出数据</div><div className="map-navigation"><button title="放大" aria-label="放大地图" onClick={()=>map.current?.zoomIn({duration:duration()})}><Plus size={17}/></button><button title="缩小" aria-label="缩小地图" onClick={()=>map.current?.zoomOut({duration:duration()})}><Minus size={17}/></button><button title="恢复北向" aria-label="恢复北向" onClick={()=>map.current?.easeTo({bearing:0,duration:duration()})}><Compass size={17}/></button><button title="全国视图" aria-label="恢复全国视图" onClick={()=>map.current?.fitBounds([[73,17],[135,54]],{padding:40,duration:duration()})}><RotateCcw size={16}/></button></div>
     {props.settings.threeD&&<div className="map-help">右键拖动旋转 · 滚轮缩放</div>}
-    {activeHover&&<div className="map-tooltip" style={{left:Math.max(8,Math.min(activeHover.x+14,(ref.current?.clientWidth||500)-250)),top:Math.max(8,activeHover.y-72)}}><strong>{activeHover.feature.properties.__count?`${format(activeHover.feature.properties.__count)} 个位置聚合`:activeHover.feature.properties.name||featureId(activeHover.feature)}</strong><span>{props.settings.layer==='network'?`${format(activeHover.feature.properties.voltage_kv)} kV · ${activeHover.feature.properties.current_type||'—'}`:`${format(activeHover.feature.properties.__value,2)} ${valueUnit(props.settings.layer,props.summary)}`}</span><small>点击查看详情</small></div>}
+    {activeHover&&<div className="map-tooltip" style={{left:Math.max(8,Math.min(activeHover.x+14,(ref.current?.clientWidth||500)-250)),top:Math.max(8,activeHover.y-72)}}><strong>{activeHover.feature.properties.__count?`${format(activeHover.feature.properties.__count)} 个位置聚合`:activeHover.feature.properties.name||featureId(activeHover.feature)}</strong><span>{props.settings.layer==='network'?`${networkVoltageLabel(activeHover.feature.properties.voltage_kv,activeHover.feature.properties.current_type)} · ${activeHover.feature.properties.current_type||'—'}`:`${format(activeHover.feature.properties.__value,2)} ${valueUnit(props.settings.layer,props.summary)}`}</span><small>点击查看详情</small></div>}
   </div>;
 }

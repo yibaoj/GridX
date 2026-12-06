@@ -122,3 +122,13 @@ def test_animated_directions_follow_signed_flows_and_skip_zero_flows():
     assert np.all(end[2:,0] > start[2:,0])  # Import goes external to internal.
     animation._fig.canvas.draw()
     plt.close(animation._fig)
+
+
+def test_equivalent_interface_uses_source_external_endpoint():
+    result = fixture_result()
+    buses = result.case.network.bus.data.assign(aggregate_unit_uid="unit")
+    buses.loc[buses.uid.eq("a"), "geometry"] = Point(-2, 1)
+    interfaces = result.case.interface.data.assign(internal_at_start=False)
+    lines, virtual = interface_geometry(buses, interfaces)
+    assert virtual.geometry.iloc[0].equals(Point(-2, 0))
+    assert list(lines.geometry.iloc[0].coords) == [(-2, 1), (-2, 0)]

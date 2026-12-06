@@ -54,6 +54,7 @@ class PowerSystemCase:
     validation: pd.DataFrame
     config: dict
     interface: CaseComponent | None = None
+    admin_spatial: gpd.GeoDataFrame | None = None
 
     def plot(self, dataset_id: str, **kwargs: object) -> object:
         """Return one case-layer map without displaying or saving it."""

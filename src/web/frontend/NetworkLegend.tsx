@@ -1,6 +1,6 @@
 import type {NetworkFilter} from './types';
 import {AUTO_NETWORK,networkVoltageLevels} from './networkFilter';
-import {format} from './data';
+import {networkVoltageLabel} from './data';
 import TermHelp from './TermHelp';
 
 type VoltageLevels=ReturnType<typeof networkVoltageLevels>;
@@ -37,8 +37,9 @@ export default function NetworkLegend({levels,voltages,filter,visible,minimum,on
     else next.add(voltage);
     onChange({mode:'manual',voltages:[...next]});
   };
-  const rows=(items:VoltageLevels)=>items.map(({voltage,color})=>{
-    const label=`${format(voltage,2)} kV`;
+  const rows=(items:VoltageLevels)=>items.map(({voltage,color,dc,other})=>{
+    const label=[other?networkVoltageLabel(voltage):'',dc?networkVoltageLabel(voltage,'DC'):'']
+      .filter(Boolean).join(' / ');
     return <div className="voltage-row" key={voltage}>
       <button type="button" className="voltage-name" aria-label={`仅显示 ${label}`}
         aria-pressed={filter.mode==='manual' && visible.size===1 && visible.has(voltage)}

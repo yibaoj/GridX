@@ -231,6 +231,11 @@ class StandardDataManager:
         from ..visualization import plot_standard
 
         data = self.load(dataset_id)
+        if dataset_id == "network" and "parameters" not in kwargs:
+            try:
+                kwargs["parameters"] = self.load("parameter")
+            except FileNotFoundError:
+                pass
         spatial = kwargs.pop("spatial", None)
         if spatial is None and dataset_id in {
             "network", "generator", "storage", "load", "population", "resource",

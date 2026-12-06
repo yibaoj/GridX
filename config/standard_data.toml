@@ -4,7 +4,7 @@ canonical_crs = "EPSG:4326"
 
 [datasets.spatial]
 processor = "spatial"
-source_ids = ["province_boundaries", "china_eez_marine_regions"]
+source_ids = ["province_boundaries", "city_boundaries", "china_eez_marine_regions"]
 output = "spatial.parquet"
 
 [datasets.network]

@@ -12,16 +12,18 @@ from ...visualization import configure_matplotlib, resolve_plot_settings
 from ...visualization.flow import interface_geometry, plot_flow_map
 from ...visualization.network import filter_network_voltage
 from ...visualization.spatial import spatial_background
+from ...standard.plot import filter_spatial_levels
 
 
 def plot_snapshot(result, snapshot, *, minimum_voltage_kv=None, language=None,
                   map_crs=None, china_inset=None, figsize=(13,9), label_flows=False,
-                  animate=False):
+                  animate=False, spatial_levels=None):
     """Return a Figure, or FuncAnimation with animate=True, for one solved timestamp."""
     settings = resolve_plot_settings(language=language, map_crs=map_crs, china_inset=china_inset)
     configure_matplotlib(settings)
     buses, flows = prepare_snapshot_flow(result, snapshot, minimum_voltage_kv=minimum_voltage_kv)
-    return plot_flow_map(buses, flows, spatial=spatial_background(result.case.spatial),
+    background = spatial_background(result.case.spatial, getattr(result.case, "admin_spatial", None))
+    return plot_flow_map(buses, flows, spatial=filter_spatial_levels(background, spatial_levels),
         snapshot=pd.Timestamp(snapshot), map_crs=settings.map_crs,
         china_inset=settings.china_inset, language=settings.language,
         figsize=figsize, label_flows=label_flows, animate=animate)
@@ -47,7 +49,9 @@ def prepare_snapshot_flow(result, snapshot, *, minimum_voltage_kv=None):
                       'Re-run UC to persist the exact solved limits.', RuntimeWarning, stacklevel=2)
         network = case.to_pypsa(strict=False)
     tables = []
-    for component, frame in [('line',branches.loc[branches.current_type.eq('AC')]),
+    equivalent = branches.get("equivalent_transformer", pd.Series(False, index=branches.index))
+    for component, frame in [('line',branches.loc[branches.current_type.eq('AC') & ~equivalent]),
+            ('transformer',branches.loc[equivalent]),
             ('link',branches.loc[branches.current_type.eq('DC')]),
             ('transformer',case.network.transformer.data),('link',case.network.converter.data),
             ('link',interfaces)]:

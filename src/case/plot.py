@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from ..mapping.model import MappedNetwork
+from ..standard import StandardNetwork
 from ..mapping.plot import (
     asset_pie_map,
     plot_network as plot_mapped_network,
@@ -29,6 +29,7 @@ from ..standard.plot import (
     filter_spatial_levels,
     finish_map,
     map_axes,
+    select_plot_year,
 )
 from ..visualization.labels import class_label, text
 from ..visualization.spatial import spatial_background
@@ -50,6 +51,7 @@ def plot_case(
     map_crs: str = DEFAULT_MAP_CRS,
     china_inset: bool | None = None,
     language: str = "zh",
+    year: int | None = None,
     **kwargs: object,
 ) -> PlotResult:
     """Plot one case component with the common map API."""
@@ -58,13 +60,9 @@ def plot_case(
         raise KeyError(
             f"Unknown case component {component!r}; expected {CASE_COMPONENTS}."
         )
-    background = spatial if spatial is not None else spatial_background(case.spatial)
-    if spatial_levels is not None:
-        background = filter_spatial_levels(background, spatial_levels)
     cells = case.spatial
-    if spatial_levels is not None:
-        selected = set(background["level"].astype(str))
-        cells = cells.loc[cells["spatial_level"].astype(str).isin(selected)]
+    background = spatial if spatial is not None else spatial_background(cells, getattr(case, "admin_spatial", None))
+    background = filter_spatial_levels(background, spatial_levels)
     common = {
         "spatial": background,
         "map_crs": map_crs,
@@ -77,21 +75,23 @@ def plot_case(
         if component == "population":
             return plot_mapped_population(case.population, **common, **kwargs)
         if component == "resource":
-            return plot_mapped_resource(case.resource, **common, **kwargs)
+            resource = select_plot_year(case.resource, year)
+            return plot_mapped_resource(resource, year=None, **common, **kwargs)
         if component == "load":
-            return plot_case_load(case, **common, **kwargs)
+            return plot_case_load(case, year=year, **common, **kwargs)
         if component == "network":
-            network = MappedNetwork(
+            network = StandardNetwork(
                 case.network.bus.data,
                 case.network.branch.data,
                 case.network.transformer.data,
                 case.network.converter.data,
-                case.network.branch_mapping,
             )
-            kwargs.setdefault("title_key", "case_network")
+            kwargs.setdefault(
+                "title_key", "case_equivalent_network" if "aggregate_unit_uid" in network.bus else "case_network"
+            )
             figure = plot_mapped_network(
                 network,
-                cells=cells,
+                resolved=getattr(case.network.branch, "parameter", None),
                 **common,
                 **kwargs,
             )
@@ -164,22 +164,23 @@ def _prepare_case_load_points(
     unknown = set(classes).difference(available)
     if unknown:
         raise KeyError(f"Unknown load class values: {sorted(unknown)}")
+    selected = select_plot_year(data, year)
+    demand = selected["demand_mw"]
+    uids = selected.coords.get("bus_uid", selected.uid).values.astype(str)
+    if pd.Index(uids).has_duplicates:
+        demand = demand.assign_coords(bus_uid=("uid", uids)).groupby("bus_uid").sum("uid", skipna=False)
+        uids = demand.bus_uid.values.astype(str)
     buses = case.network.bus.data.set_index("uid")
-    uids = data["uid"].values.astype(str)
     geometry = buses.geometry.reindex(uids)
     if geometry.isna().any():
         missing = geometry.index[geometry.isna()].tolist()[:5]
         raise ValueError(f"Case load references buses without geometry: {missing}")
-    # OSM-derived bus geometries can be lines or polygons, not just points.
     geometry = geometry.representative_point()
-    selected = data.sel(time=str(year)) if year is not None else data
-    if selected.sizes.get("time", 0) == 0:
-        raise ValueError(f"No case load data are available for year={year}.")
     start = pd.Timestamp(selected.time.values[0]).strftime("%Y-%m-%d")
     end = pd.Timestamp(selected.time.values[-1]).strftime("%Y-%m-%d")
     prepared = {}
     for item in classes:
-        values = selected["demand_mw"].sel(**{"class": item})
+        values = demand.sel(**{"class": item})
         reduced = (
             values.max("time", skipna=True)
             if statistic == "peak" else values.mean("time", skipna=True)
@@ -255,7 +256,7 @@ def load_with_bus_geometry(case: PowerSystemCase) -> xr.Dataset:
 
     data = case.load
     buses = case.network.bus.data.set_index("uid")
-    uids = data["uid"].values.astype(str)
+    uids = data.coords.get("bus_uid", data.uid).values.astype(str)
     geometry = buses.geometry.reindex(uids)
     if geometry.isna().any():
         missing = geometry.index[geometry.isna()].tolist()[:5]

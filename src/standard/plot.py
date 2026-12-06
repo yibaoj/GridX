@@ -33,6 +33,7 @@ CHINA_INSET_BOUNDS = (107.0, 2.0, 120.5, 23.0)
 LAND_COLOR = "#f2f3f1"
 MARINE_COLOR = "#f7f9f9"
 BOUNDARY_COLOR = "#adb3b0"
+LOCAL_BOUNDARY_COLOR = "#d0d4d2"
 OUTER_BOUNDARY_COLOR = "#737c77"
 MARINE_BOUNDARY_COLOR = "#b5c2c6"
 CELL_COLOR = "#c7ccce"
@@ -125,22 +126,28 @@ def filter_spatial_levels(
         if isinstance(spatial_levels, str)
         else [str(level) for level in spatial_levels]
     )
-    if not levels or len(levels) != len(set(levels)):
+    if len(levels) != len(set(levels)):
         raise ValueError("spatial_levels must contain unique values.")
     if column not in data:
         raise KeyError(f"Spatial data have no {column!r} column.")
-    available = set(data[column].dropna().astype(str))
+    available = set(data[column].dropna().astype(str)) | {"province", "city", "marine_zone"}
     unknown = set(levels).difference(available)
     if unknown:
         raise ValueError(
             f"Unknown spatial_levels={sorted(unknown)}; available={sorted(available)}."
         )
-    return data.loc[data[column].astype(str).isin(levels)].copy()
+    selected = data.loc[data[column].astype(str).isin(levels)].copy()
+    if not data.empty:
+        selected.attrs["plot_bounds"] = tuple(data.to_crs("EPSG:4326").total_bounds)
+        selected.attrs["plot_national"] = _is_national_china(data)
+    return selected
 
 
 def _extent_frame(
     spatial: gpd.GeoDataFrame | None,
 ) -> gpd.GeoDataFrame | None:
+    if spatial is not None and "plot_bounds" in spatial.attrs:
+        return gpd.GeoDataFrame(geometry=[box(*spatial.attrs["plot_bounds"])], crs="EPSG:4326")
     if spatial is None or spatial.empty:
         return None
     result = spatial.copy()
@@ -172,6 +179,8 @@ def map_axes(
 
 
 def _is_national_china(spatial: gpd.GeoDataFrame | None) -> bool:
+    if spatial is not None and "plot_national" in spatial.attrs:
+        return spatial.attrs["plot_national"]
     region = province_frame(spatial)
     if region is None or len(region) < 30:
         return False
@@ -350,11 +359,20 @@ def filter_plot_extent(data: object, spatial: gpd.GeoDataFrame) -> object:
     return data
 
 
+def select_plot_year(data: xr.Dataset, year: int | None) -> xr.Dataset:
+    """Select timestamps already available in the plotted dataset."""
+    selected = data if year is None else data.sel(time=slice(str(year), str(year)))
+    if selected.sizes.get("time", 0) == 0:
+        period = "the available period" if year is None else f"year={year}"
+        raise ValueError(f"No plot data are available for {period}.")
+    return selected
+
+
 def prepare_timeseries_plot(
     data: xr.Dataset,
     *,
     variable: str,
-    year: int,
+    year: int | None,
     class_name: str | None,
     quantity: str,
     language: str,
@@ -366,13 +384,12 @@ def prepare_timeseries_plot(
     unknown = set(classes).difference(available)
     if unknown:
         raise KeyError(f"Unknown class values: {sorted(unknown)}")
-    geometry = _xarray_geometry(data)
+    selected = select_plot_year(data, year)
+    geometry = _xarray_geometry(selected)
     prepared = {}
     for item in classes:
         display_class = class_label(item, language)
-        values = data[variable].sel(time=str(year), **{"class": item})
-        if values.sizes.get("time", 0) == 0:
-            raise ValueError(f"No {year} data are available for class={item!r}.")
+        values = selected[variable].sel(**{"class": item})
         if quantity == "load":
             display = values.sum("time").compute().values / 1e6
             label = text(
@@ -383,6 +400,9 @@ def prepare_timeseries_plot(
                 "load_title", language,
                 year=year, class_label=display_class,
             )
+            if year is None:
+                title = text("load_period_title", language, class_label=display_class)
+                label = text("load_period_label", language)
             limits = (None, None)
             unit = "TWh"
         else:
@@ -395,6 +415,13 @@ def prepare_timeseries_plot(
                 "resource_title", language,
                 year=year, class_label=display_class,
             )
+            if year is None:
+                title = text(
+                    "resource_period_title", language, class_label=display_class,
+                    start=pd.Timestamp(values.time.values[0]).strftime("%Y-%m-%d"),
+                    end=pd.Timestamp(values.time.values[-1]).strftime("%Y-%m-%d"),
+                )
+                label = text("resource_period_label", language)
             limits = (0.0, 1.0)
             unit = "p.u."
         frame = gpd.GeoDataFrame(
@@ -460,9 +487,19 @@ def prepare_network_plot(
         .astype("string").str.upper().fillna("AC")
     )
     branches["_style"] = [
-        f"{voltage:g} kV {current}" if np.isfinite(voltage) else f"Unknown kV {current}"
+        f"{format_network_voltage(voltage, current)} {current}"
         for voltage, current in zip(branches["_voltage_kv"], branches["_current_type"])
     ]
+    if "to_voltage_kv" in branches:
+        voltage_to = pd.to_numeric(branches["to_voltage_kv"], errors="coerce")
+        unequal = voltage_to.notna() & voltage_to.ne(branches["_voltage_kv"])
+        branches.loc[unequal, "_style"] = [
+            f"{format_network_voltage(min(start, end), current)} ↔ {format_network_voltage(max(start, end), current)} {current}"
+            for start, end, current in zip(
+                branches.loc[unequal, "_voltage_kv"], voltage_to.loc[unequal],
+                branches.loc[unequal, "_current_type"],
+            )
+        ]
     voltages = sorted(branches["_voltage_kv"].dropna().unique())
     fallback = plt.colormaps["tab20"](np.linspace(0, 1, max(len(voltages), 1)))
     voltage_colors = {
@@ -473,12 +510,13 @@ def prepare_network_plot(
         style: voltage_colors.get(float(group["_voltage_kv"].iloc[0]), "#7d8581")
         for style, group in branches.groupby("_style", observed=True)
     }
-    buses = buses.loc[
-        buses["subclass"].isin(["junction_bus", "station_bus"])
-    ].copy()
-    buses["_node_type"] = buses["subclass"].map({
-        "junction_bus": "junction", "station_bus": "station",
-    })
+    if "aggregate_unit_uid" in buses:
+        buses["_node_type"] = "equivalent_" + buses["current_type"].str.lower()
+    else:
+        buses = buses.loc[buses["subclass"].isin(["junction_bus", "station_bus"])].copy()
+        buses["_node_type"] = buses["subclass"].map({
+            "junction_bus": "junction", "station_bus": "station",
+        })
     return branches, buses, style_colors
 
 
@@ -527,6 +565,13 @@ def draw_boundaries(
             alpha=0.65,
             zorder=zorder,
         )
+    if spatial is not None and "level" in spatial:
+        details = spatial.loc[~spatial["level"].isin(["province", "marine_zone"])]
+        if not details.empty:
+            details.to_crs(map_crs).boundary.plot(
+                ax=axis, color=LOCAL_BOUNDARY_COLOR, linewidth=0.26, alpha=0.8, zorder=zorder,
+            )
+        spatial = spatial.loc[spatial["level"].eq("province")]
     region = province_frame(spatial)
     if region is not None:
         region = region.to_crs(map_crs)
@@ -540,11 +585,12 @@ def draw_boundaries(
         with warnings.catch_warnings():
             warnings.filterwarnings(
                 "ignore",
-                message="invalid value encountered in unary_union",
+                message=r"invalid value encountered in unary_union(?:_prec)?",
                 category=RuntimeWarning,
             )
-            outer_boundary = polygonal_geometry(region.geometry.union_all())
-        gpd.GeoSeries([outer_boundary], crs=region.crs).boundary.plot(
+            outline = region.to_crs("EPSG:6933").geometry.make_valid()
+            outer_boundary = polygonal_geometry(outline.union_all(grid_size=1.0))
+        gpd.GeoSeries([outer_boundary], crs=outline.crs).to_crs(map_crs).boundary.plot(
             ax=axis,
             color=OUTER_BOUNDARY_COLOR,
             linewidth=0.68,
@@ -629,7 +675,7 @@ def timeseries_class_maps(
     *,
     variable: str,
     spatial: gpd.GeoDataFrame | None,
-    year: int,
+    year: int | None,
     class_name: str | None,
     quantity: str,
     map_crs: str = DEFAULT_MAP_CRS,
@@ -701,18 +747,8 @@ def plot_spatial(
     """Plot standardized land and marine spatial units."""
 
     figure, axes = map_axes(data, china_inset=china_inset)
-    other_levels = data.loc[
-        ~data["level"].isin(["province", "marine_zone"])
-    ].to_crs(map_crs)
     for index, axis in enumerate(axes):
         draw_background(axis, data, map_crs=map_crs, zorder=0)
-        if not other_levels.empty:
-            other_levels.boundary.plot(
-                ax=axis,
-                color="#8c6d9c",
-                linewidth=0.65,
-                alpha=0.9,
-            )
         draw_boundaries(axis, data, map_crs=map_crs, zorder=3)
         finish_map(
             axis,
@@ -720,6 +756,47 @@ def plot_spatial(
             if index == 0 else "",
         )
     return figure
+
+
+def network_capacity_widths(branches, *, parameters=None, resolved=None):
+    """Apply a fixed rating scale, independent of map extent and visible branches."""
+    if {"s_nom", "p_nom"} <= set(branches):
+        capacity = branches["s_nom"].where(branches["_current_type"].eq("AC"), branches["p_nom"])
+    else:
+        capacity = pd.Series(np.nan, index=branches.index)
+        names = {"AC": ("s_nom_mva_per_circuit", "MVA/circuit"),
+                 "DC": ("p_nom_mw_per_circuit", "MW/circuit")}
+        if parameters is not None and not branches.empty:
+            from ..case.parameter import resolve_parameters
+            scoped = parameters.loc[parameters["name"].isin(name for name, _ in names.values())]
+            resolved = resolve_parameters(branches, scoped, dataset_id="network", component="branch", at=None)
+        if resolved is not None and not resolved.empty:
+            circuits = pd.to_numeric(branches.get("circuits", 1), errors="coerce")
+            for current, (name, unit) in names.items():
+                rows = resolved.loc[resolved["name"].eq(name) & resolved["unit"].eq(unit)]
+                ratings = rows.drop_duplicates("uid", keep=False).set_index("uid")["value"]
+                use = branches["_current_type"].eq(current)
+                capacity.loc[use] = (pd.to_numeric(branches["uid"].map(ratings), errors="coerce") * circuits).loc[use].to_numpy(dtype=float, na_value=np.nan)
+    widths = capacity_line_widths(capacity)
+    return widths, bool(widths.gt(0.3).any())
+
+
+def capacity_line_widths(capacity):
+    capacity = pd.to_numeric(capacity, errors="coerce").astype(float)
+    known = np.isfinite(capacity) & capacity.gt(0)
+    return 0.3 + 1.7 * np.sqrt(capacity.where(known, 0).clip(upper=10_000) / 10_000)
+
+
+def network_capacity_handles(widths, language):
+    handles = []
+    if widths.eq(0.3).any():
+        handles.append(Line2D([], [], color="#596267", linewidth=0.3,
+                              label="容量未解析" if language == "zh" else "Rating unavailable"))
+    if widths.gt(0.3).any():
+        handles.append(Line2D([], [], color="#596267", linewidth=2.0,
+                              label="额定容量 ≥ 10 GW / GVA" if language == "zh"
+                              else "Rated capacity ≥ 10 GW / GVA"))
+    return handles
 
 
 def plot_network(
@@ -730,12 +807,14 @@ def plot_network(
     china_inset: bool | None = None,
     language: str = "zh",
     minimum_voltage_kv: float | None = None,
+    parameters=None,
     **_: object,
 ) -> Figure:
     """Plot standardized branches and junction/station buses."""
 
     figure, axes = map_axes(spatial, china_inset=china_inset)
     branches, buses, style_colors = prepare_network_plot(data, minimum_voltage_kv=minimum_voltage_kv)
+    branches["_line_width"], _ = network_capacity_widths(branches, parameters=parameters)
     branches = branches.to_crs(map_crs)
     buses = buses.to_crs(map_crs)
     buses["geometry"] = buses.geometry.representative_point()
@@ -748,7 +827,7 @@ def plot_network(
         for style, layer in branches.groupby("_style", observed=True):
             layer.plot(
                 ax=axis,
-                color=style_colors[str(style)], linewidth=0.34,
+                color=style_colors[str(style)], linewidth=layer["_line_width"].to_numpy(),
                 linestyle="--" if str(style).endswith(" DC") else "-",
                 alpha=0.7, zorder=2,
             )
@@ -764,12 +843,12 @@ def plot_network(
                 Line2D(
                     [0], [0], color=style_colors[str(style)],
                     linestyle="--" if str(style).endswith(" DC") else "-",
-                    linewidth=1.2, label=str(style),
+                    linewidth=1.2, label=str(style).replace("↔", r"$\leftrightarrow$"),
                 )
                 for style in sorted(style_colors, key=network_style_sort_key)
             ]
             axis.legend(
-                handles=[*branch_handles,
+                handles=[*branch_handles, *network_capacity_handles(branches["_line_width"], language),
                     Line2D([0], [0], marker="o", linestyle="none",
                            color="#596267", markersize=4,
                            label=text("junction", language)),
@@ -791,10 +870,18 @@ def plot_network(
     return figure
 
 
+def format_network_voltage(voltage: float, current_type: str) -> str:
+    """Display DC voltage as a bipolar pole-to-ground rating."""
+    if not np.isfinite(voltage):
+        return "Unknown kV"
+    sign = "±" if current_type == "DC" else ""
+    return f"{sign}{abs(voltage):g} kV"
+
+
 def network_style_sort_key(style: object) -> tuple[float, str]:
     text = str(style)
     try:
-        voltage = float(text.split(" ", 1)[0])
+        voltage = float(text.split(" ", 1)[0].lstrip("±"))
     except ValueError:
         voltage = np.inf
     return voltage, text

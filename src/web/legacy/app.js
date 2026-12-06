@@ -259,7 +259,7 @@ function drawContinuous(geojson, summary, layerId) {
 function drawNetwork(geojson, summary) {
   document.querySelector("#legend").hidden = false;
   const styles = Object.fromEntries(summary.branch_legend.map(item => [item.label, item]));
-  document.querySelector("#legend").innerHTML = `<div class="legend-title">电压等级与电流类型</div><div class="legend-grid">${summary.branch_legend.map(item => `<div class="legend-item"><span class="legend-line" style="border-top-color:${item.color};border-top-style:${item.dash ? "dashed" : "solid"}"></span>${item.label}</div>`).join("")}</div><div class="legend-title legend-node-title">节点</div><div class="legend-grid">${summary.node_legend.map(item => `<div class="legend-item"><span class="legend-swatch" style="background:${item.color}"></span>${item.label}</div>`).join("")}</div>`;
+  document.querySelector("#legend").innerHTML = `<div class="legend-title">电压等级与电流类型</div><div class="legend-grid">${summary.branch_legend.map(item => `<div class="legend-item"><span class="legend-line" style="border-top-color:${item.color};border-top-style:${item.dash ? "dashed" : "solid"}"></span>${item.dash ? item.label.replace(/(?<![±\d])\d+(?:\.\d+)?(?= kV)/g, "±$&") : item.label}</div>`).join("")}</div><div class="legend-title legend-node-title">节点</div><div class="legend-grid">${summary.node_legend.map(item => `<div class="legend-item"><span class="legend-swatch" style="background:${item.color}"></span>${item.label}</div>`).join("")}</div>`;
   return L.geoJSON(geojson, {
     renderer: state.canvasRenderer,
     style: feature => {
@@ -272,7 +272,7 @@ function drawNetwork(geojson, summary) {
     },
     onEachFeature: (feature, layer) => layer.bindPopup(popup([
       [feature.properties.feature_kind === "bus" ? "母线" : "支路", feature.properties.uid],
-      ["电压", `${formatNumber(feature.properties.voltage_kv)} kV`],
+      ["电压", `${feature.properties.current_type === "DC" ? "±" : ""}${formatNumber(Math.abs(feature.properties.voltage_kv))} kV`],
       ["类型", String(feature.properties.current_type || "--").toUpperCase()],
     ])),
   });

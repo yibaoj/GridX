@@ -9,13 +9,18 @@ export function automaticVoltageFloor(zoom:number) {
 }
 
 export function networkVoltageLevels(features:GeoFeature[],summary:Summary) {
-  const colors=new Map(summary.branch_legend?.map(item=>[Number(item.label.split(' ')[0]),item.color]));
-  const voltages=new Set<number>();
+  const colors=new Map(summary.branch_legend?.map(item=>[Number(item.label.split(' ')[0].replace(/^±/,'')),item.color]));
+  const voltages=new Map<number,Set<string>>();
   for(const feature of features) {
     const voltage=Number(feature.properties.voltage_kv);
-    if(Number.isFinite(voltage) && voltage>0) voltages.add(voltage);
+    if(!Number.isFinite(voltage) || voltage<=0) continue;
+    const types=voltages.get(voltage)??new Set<string>();
+    types.add(String(feature.properties.current_type??'').toUpperCase());
+    voltages.set(voltage,types);
   }
-  return [...voltages].sort((a,b)=>a-b).map(voltage=>({voltage,color:colors.get(voltage) || '#708880'}));
+  return [...voltages].sort(([a],[b])=>a-b).map(([voltage,types])=>({
+    voltage,color:colors.get(voltage)||'#708880',dc:types.has('DC'),other:[...types].some(type=>type!=='DC'),
+  }));
 }
 
 export function visibleNetworkVoltages(available:number[],filter:NetworkFilter,automaticFloor:number) {

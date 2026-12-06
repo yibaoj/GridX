@@ -28,7 +28,7 @@ from .network import (
     attach_bus_mapping,
     map_branches_to_cells,
     map_objects_to_cells,
-    map_to_buses,
+    match_buses,
 )
 from .space import aggregate_extensive, map_timeseries_to_cells
 from .time import align_time
@@ -89,6 +89,10 @@ class SpatiotemporalMappingManager:
             self.project_root / "config/standard_data.toml"
         )
 
+    def match_buses(self, dataset_id, objects, buses, cells):
+        """Match objects using this manager's configured Mapping rules."""
+        return match_buses(self.config, dataset_id, objects, buses, cells)
+
     def build_cells(self) -> gpd.GeoDataFrame:
         """Build only the clipped standard spatial cells."""
 
@@ -142,9 +146,14 @@ class SpatiotemporalMappingManager:
         """Load one mapped dataset, or all datasets as :class:`MappedData`."""
 
         if dataset_id is None:
+            try:
+                admin_spatial = self.standard_data.load("spatial")
+            except FileNotFoundError:
+                admin_spatial = None
             return MappedData(
                 **{name: self.load(name) for name in DATASET_IDS},
                 config=self.config,
+                admin_spatial=admin_spatial,
             )
         self._select(dataset_id)
         missing = [
@@ -204,6 +213,11 @@ class SpatiotemporalMappingManager:
         from ..visualization import plot_mapped
 
         data = self.load(dataset_id)
+        if dataset_id == "network" and "parameters" not in kwargs:
+            try:
+                kwargs["parameters"] = self.load("parameter")
+            except FileNotFoundError:
+                pass
         spatial = kwargs.pop("spatial", None)
         cells = kwargs.pop("cells", None)
         if dataset_id != "parameter":
@@ -446,33 +460,13 @@ class SpatiotemporalMappingManager:
                 network = self.load("network")
                 branch_cells = network.branch_mapping
 
-        if needs_network:
-            asset_options = self.config["asset_bus_mapping"]
-            bus_subclasses = list(
-                self.config["network"].get("bus_subclasses", [])
-            )
-            common = {
-                "buses": network.bus,
-                "cells": cells,
-                "source_uid_column": "uid",
-                "prefer_same_admin": bool(asset_options["prefer_same_admin"]),
-                "metric_crs": self.options["metric_crs"],
-                "random_seed": int(self.options["random_seed"]),
-                "bus_subclasses": bus_subclasses,
-                "voltage_preference": str(asset_options["voltage_preference"]),
-            }
         if "generator" in pending:
             generator = map_objects_to_cells(
                 self.standard_data.load("generator"),
                 cells,
                 metric_crs=self.options["metric_crs"],
             )
-            generator_bus = map_to_buses(
-                generator,
-                output_uid_column="generator_uid",
-                method=str(asset_options["generator_method"]),
-                **common,
-            )
+            generator_bus = self.match_buses("generator", generator, network.bus, cells)
             generator = annotate_schema(
                 attach_bus_mapping(
                     generator,
@@ -488,12 +482,7 @@ class SpatiotemporalMappingManager:
                 cells,
                 metric_crs=self.options["metric_crs"],
             )
-            storage_bus = map_to_buses(
-                storage,
-                output_uid_column="storage_uid",
-                method=str(asset_options["storage_method"]),
-                **common,
-            )
+            storage_bus = self.match_buses("storage", storage, network.bus, cells)
             storage = annotate_schema(
                 attach_bus_mapping(
                     storage,
@@ -507,20 +496,7 @@ class SpatiotemporalMappingManager:
             load_cells = cells.copy()
             load_cells["geometry"] = load_cells["centre_geometry"]
             load_cells = load_cells.set_geometry("geometry")
-            load_bus_options = self.config["load_bus_mapping"]
-            load_bus = map_to_buses(
-                load_cells,
-                network.bus,
-                cells,
-                source_uid_column="spatial_uid",
-                output_uid_column="load_spatial_uid",
-                method=str(load_bus_options["method"]),
-                prefer_same_admin=bool(load_bus_options["prefer_same_admin"]),
-                metric_crs=self.options["metric_crs"],
-                random_seed=int(self.options["random_seed"]),
-                bus_subclasses=bus_subclasses,
-                voltage_preference=str(load_bus_options["voltage_preference"]),
-            )
+            load_bus = self.match_buses("load", load_cells, network.bus, cells)
             load = annotate_schema(
                 attach_bus_coordinates(
                     load,

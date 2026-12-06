@@ -6,6 +6,10 @@ export const stages={standard:'标准层',mapping:'映射层',case:'算例层'};
 export const stageDescriptions={standard:'规范化的原始数据',mapping:'统一空间网格后的数据',case:'用于系统计算的网络与设备'};
 export const labels:Record<string,string>={imports:'区域受电',bioenergy:'生物质',coal:'煤电',gas:'天然气',geothermal:'地热',hydropower:'水电',load_shedding:'未供电负荷',nuclear:'核电',other:'其他',solar:'光伏',wind:'风电',pumped_storage:'抽水蓄能',battery_storage:'电化学储能',compressed_air_storage:'压缩空气',thermal_storage:'储热',capacitor_storage:'电容储能',load:'负荷',onshore:'陆上风电',offshore_fixed:'海上风电',utility_scale_pv:'光伏',run_of_river:'径流水电'};
 export const format=(value:number|undefined,digits=0)=>value==null||!Number.isFinite(value)?'—':new Intl.NumberFormat('zh-CN',{maximumFractionDigits:digits}).format(value);
+export function networkVoltageLabel(voltage:number|undefined,currentType?:string){
+  if(voltage==null || !Number.isFinite(voltage)) return '—';
+  return `${currentType?.toUpperCase()==='DC'?'±':''}${format(Math.abs(voltage),2)} kV`;
+}
 export const dateLabel=(value:string)=>value.replace('T',' ').slice(0,16);
 export const duration=()=>matchMedia('(prefers-reduced-motion: reduce)').matches?0:220;
 const cache=new Map<string,Promise<unknown>>();

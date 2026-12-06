@@ -24,9 +24,10 @@ def formulation_table(
     branch_current = branches.get(
         "current_type", pd.Series("AC", index=branches.index)
     ).astype("string").fillna("AC").str.upper()
+    equivalent = branches.get("equivalent_transformer", pd.Series(False, index=branches.index))
     has = {
-        "branch": branch_current.eq("AC").any(),
-        "transformer": not case.network.transformer.data.empty,
+        "branch": (branch_current.eq("AC") & ~equivalent).any(),
+        "transformer": equivalent.any() or not case.network.transformer.data.empty,
         "converter": not case.network.converter.data.empty,
         "link": branch_current.eq("DC").any()
         or not case.network.converter.data.empty,

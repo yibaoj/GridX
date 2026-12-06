@@ -21,8 +21,8 @@ TEXT = {
         "en": "Standard network: {buses:,} buses, {branches:,} branches",
     },
     "mapped_network": {
-        "zh": "映射后最大连通电网：{buses:,}个母线，{branches:,}条支路",
-        "en": "Mapped largest connected network: {buses:,} buses, {branches:,} branches",
+        "zh": "映射电网：{buses:,}个母线，{branches:,}条支路",
+        "en": "Mapped network: {buses:,} buses, {branches:,} branches",
     },
     "case_network": {
         "zh": "算例电网：{buses:,}个母线，{branches:,}条支路",
@@ -71,6 +71,22 @@ TEXT = {
     "resource_label": {
         "zh": "{year}年平均容量因子（p.u.）",
         "en": "Annual mean {class_label} capacity factor (p.u.)",
+    },
+    "load_period_title": {"zh": "{class_label}：时段用电量", "en": "{class_label}: period electricity demand"},
+    "load_period_label": {"zh": "时段用电量（TWh）", "en": "Period electricity demand (TWh)"},
+    "resource_period_title": {
+        "zh": "{class_label}：平均容量因子（{start} 至 {end}）",
+        "en": "{class_label}: mean capacity factor ({start} to {end})",
+    },
+    "resource_period_label": {
+        "zh": "平均容量因子（p.u.）",
+        "en": "Mean capacity factor (p.u.)",
+    },
+    "equivalent_ac": {"zh": "交流等值母线", "en": "Equivalent AC bus"},
+    "equivalent_dc": {"zh": "直流等值母线", "en": "Equivalent DC bus"},
+    "case_equivalent_network": {
+        "zh": "算例等值电网：{buses:,}个母线，{branches:,}条支路",
+        "en": "Equivalent case network: {buses:,} buses, {branches:,} branches",
     },
     "parameter_coverage": {"zh": "参数覆盖情况", "en": "Parameter coverage"},
     "parameter_records": {"zh": "参数记录数", "en": "Parameter records"},

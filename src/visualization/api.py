@@ -14,13 +14,17 @@ def plot(data: object, dataset_id: str, **kwargs: object) -> object:
     from ..standard.model import StandardData
 
     if isinstance(data, StandardData):
+        if dataset_id == "network":
+            kwargs.setdefault("parameters", data.parameter)
         spatial = kwargs.pop("spatial", data.spatial)
         return plot_standard(
             getattr(data, dataset_id), dataset_id, spatial=spatial, **kwargs
         )
     if isinstance(data, MappedData):
+        if dataset_id == "network":
+            kwargs.setdefault("parameters", data.parameter)
         cells = kwargs.pop("cells", data.spatial)
-        spatial = kwargs.pop("spatial", None)
+        spatial = kwargs.pop("spatial", data.admin_spatial)
         return plot_mapped(
             getattr(data, dataset_id), dataset_id,
             cells=cells, spatial=spatial, **kwargs,
@@ -46,7 +50,7 @@ def plot_standard(
 
     import matplotlib.pyplot as plt
 
-    from ..standard.plot import PLOTTERS, filter_plot_extent, filter_spatial_levels
+    from ..standard.plot import PLOTTERS, filter_spatial_levels
 
     options = _plot_options(kwargs)
     spatial_levels = options.pop("spatial_levels", None)
@@ -56,8 +60,6 @@ def plot_standard(
         "network", "generator", "storage", "load", "population", "resource",
     }:
         spatial = filter_spatial_levels(spatial, spatial_levels)
-        if spatial_levels is not None:
-            data = filter_plot_extent(data, spatial)
         options["spatial"] = spatial
     with plt.ioff():
         return PLOTTERS[dataset_id](data, **options)
@@ -75,7 +77,7 @@ def plot_mapped(
 
     import matplotlib.pyplot as plt
 
-    from ..mapping.plot import PLOTTERS, filter_plot_levels
+    from ..mapping.plot import PLOTTERS
     from ..standard.plot import PLOTTERS as STANDARD_PLOTTERS, filter_spatial_levels
 
     options = _plot_options(kwargs)
@@ -85,14 +87,9 @@ def plot_mapped(
     spatial = spatial if spatial is not None else spatial_background(cells)
     spatial_levels = options.pop("spatial_levels", None)
     spatial = filter_spatial_levels(spatial, spatial_levels)
-    selected_levels = set(spatial["level"].astype(str))
-    if spatial_levels is not None:
-        data = filter_plot_levels(data, selected_levels)
     options["spatial"] = spatial
-    if dataset_id in {"network", "generator", "storage"}:
-        options["cells"] = cells.loc[
-            cells["spatial_level"].astype(str).isin(selected_levels)
-        ].copy()
+    if dataset_id in {"generator", "storage"}:
+        options["cells"] = cells
     with plt.ioff():
         return PLOTTERS[dataset_id](data, **options)
 

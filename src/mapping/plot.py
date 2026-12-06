@@ -30,6 +30,8 @@ from ..standard.plot import (
     prepare_population_plot,
     timeseries_class_maps,
     network_style_sort_key,
+    network_capacity_widths,
+    network_capacity_handles,
 )
 from ..standard import StandardNetwork
 from ..visualization.labels import class_label, text
@@ -135,7 +137,7 @@ def plot_population(
 def plot_load(
     data: xr.Dataset,
     *,
-    year: int = 2024,
+    year: int | None = 2024,
     class_name: str | None = None,
     spatial: gpd.GeoDataFrame | None = None,
     map_crs: str = DEFAULT_MAP_CRS,
@@ -159,7 +161,7 @@ def plot_load(
 def plot_resource(
     data: xr.Dataset,
     *,
-    year: int = 2024,
+    year: int | None = 2024,
     class_name: str | None = None,
     spatial: gpd.GeoDataFrame | None = None,
     map_crs: str = DEFAULT_MAP_CRS,
@@ -326,9 +328,8 @@ def plot_storage(
 
 
 def plot_network(
-    data: MappedNetwork,
+    data: MappedNetwork | StandardNetwork,
     *,
-    cells: gpd.GeoDataFrame,
     spatial: gpd.GeoDataFrame | None = None,
     map_crs: str = DEFAULT_MAP_CRS,
     china_inset: bool | None = None,
@@ -336,9 +337,11 @@ def plot_network(
     title_key: str = "mapped_network",
     language: str = "zh",
     minimum_voltage_kv: float | None = None,
+    parameters=None,
+    resolved=None,
     **_: object,
 ) -> Figure:
-    """Plot the retained connected branches and junction/station buses."""
+    """Render the supplied network with the shared map style."""
 
     figure, axes = map_axes(spatial, china_inset=china_inset)
     network = StandardNetwork(
@@ -350,24 +353,29 @@ def plot_network(
     branches = branches.to_crs(map_crs)
     buses = buses.to_crs(map_crs)
     buses["geometry"] = buses.geometry.representative_point()
-    bus_styles = {
-        "junction": ("#596267", 0.12, 4),
-        "station": ("#d1495b", 0.5, 6),
-    }
+    branches["_line_width"], _ = network_capacity_widths(
+        branches, parameters=parameters, resolved=resolved,
+    )
+    bus_styles = (
+        {"equivalent_ac": ("#d1495b", 15, "o"),
+         "equivalent_dc": ("#596267", 22, "D")}
+        if "aggregate_unit_uid" in data.bus
+        else {"junction": ("#596267", 0.12, "o"), "station": ("#d1495b", 0.5, "o")}
+    )
     for index, axis in enumerate(axes):
         draw_background(axis, spatial, map_crs=map_crs, zorder=0)
         for style, layer in branches.groupby("_style", observed=True):
             layer.plot(
-                ax=axis, color=style_colors[str(style)], linewidth=0.36,
+                ax=axis, color=style_colors[str(style)], linewidth=layer["_line_width"].to_numpy(),
                 linestyle="--" if str(style).endswith(" DC") else "-",
                 alpha=0.72, zorder=3,
             )
-        for node_type, (color, size, order) in bus_styles.items():
+        for node_type, (color, size, marker) in bus_styles.items():
             layer = buses.loc[buses["_node_type"].eq(node_type)]
             if not layer.empty:
                 layer.plot(
-                    ax=axis, color=color, markersize=size, marker="o",
-                    alpha=0.62, zorder=order,
+                    ax=axis, color=color, markersize=size, marker=marker,
+                    alpha=0.75, zorder=7 if node_type.startswith("equivalent_") else 5,
                 )
         draw_boundaries(axis, spatial, map_crs=map_crs, zorder=6)
         if index == 0:
@@ -376,16 +384,14 @@ def plot_network(
                     Line2D(
                         [0], [0], color=style_colors[str(style)],
                         linestyle="--" if str(style).endswith(" DC") else "-",
-                        linewidth=1.2, label=str(style),
+                        linewidth=1.2, label=str(style).replace("↔", r"$\leftrightarrow$"),
                     )
                     for style in sorted(style_colors, key=network_style_sort_key)
                 ],
-                    Line2D([0], [0], marker="o", linestyle="none",
-                           color="#596267", markersize=4,
-                           label=text("junction", language)),
-                    Line2D([0], [0], marker="o", linestyle="none",
-                           color="#d1495b", markersize=5,
-                           label=text("station", language)),
+                    *network_capacity_handles(branches["_line_width"], language),
+                    *[Line2D([0], [0], marker=marker, linestyle="none",
+                              color=color, markersize=5, label=text(node_type, language))
+                      for node_type, (color, _, marker) in bus_styles.items()],
                 ],
                 loc="lower left",
                 bbox_to_anchor=(0.095, 0.07),

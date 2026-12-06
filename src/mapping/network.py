@@ -102,6 +102,31 @@ def map_branches_to_cells(
     return result
 
 
+def match_buses(config, dataset_id, objects, buses, cells):
+    """Apply the configured Mapping policy to a supplied set of candidate buses."""
+    if dataset_id == "load":
+        options = config["load_bus_mapping"]
+        method = options["method"]
+        source_uid = "spatial_uid"
+        output_uid = "load_spatial_uid"
+    else:
+        options = config["asset_bus_mapping"]
+        method = options[f"{dataset_id}_method"]
+        source_uid = "uid"
+        output_uid = f"{dataset_id}_uid"
+    return map_to_buses(
+        objects, buses, cells,
+        source_uid_column=source_uid,
+        output_uid_column=output_uid,
+        method=str(method),
+        prefer_same_admin=bool(options["prefer_same_admin"]),
+        metric_crs=str(config["general"]["metric_crs"]),
+        random_seed=int(config["general"]["random_seed"]),
+        bus_subclasses=list(options["bus_subclasses"]),
+        voltage_preference=str(options["voltage_preference"]),
+    )
+
+
 def map_to_buses(
     objects: gpd.GeoDataFrame,
     buses: gpd.GeoDataFrame,

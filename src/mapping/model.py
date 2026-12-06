@@ -41,6 +41,13 @@ class MappedData:
     population: gpd.GeoDataFrame
     resource: xr.Dataset
     config: dict
+    admin_spatial: gpd.GeoDataFrame | None = None
+
+    def match_buses(self, dataset_id, objects, buses, cells):
+        """Apply the Mapping rules associated with this loaded snapshot."""
+        from .network import match_buses
+
+        return match_buses(self.config, dataset_id, objects, buses, cells)
 
     @property
     def schema(self) -> object:

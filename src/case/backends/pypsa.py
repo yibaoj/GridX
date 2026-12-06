@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from ..model import CaseComponent, PowerSystemCase
+from ..network_aggregation import corridor_values
 from .manifest import PyPSAParameterManifest, load_pypsa_manifest
 
 
@@ -29,8 +30,9 @@ def to_pypsa(case: PowerSystemCase, *, strict: bool | None = None):
             f"Parameter manifest targets PyPSA {manifest.pypsa_version}.x, "
             f"but {pypsa.__version__} is installed."
         )
+    branch_source = _branch_source(case.network.branch)
     components = {
-        "bus": case.network.bus, "branch": case.network.branch,
+        "bus": case.network.bus, "branch": branch_source,
         "transformer": case.network.transformer, "converter": case.network.converter,
         "generator": case.generator, "storage": case.storage,
     }
@@ -58,7 +60,7 @@ def to_pypsa(case: PowerSystemCase, *, strict: bool | None = None):
     network.snapshot_weightings.loc[:, :] = _time_step_hours(case)
     _add_carriers(network, case, manifest)
     _add_buses(network, case)
-    _add_branches(network, case, manifest)
+    _add_branches(network, case, manifest, branch_source)
     _add_transformers(network, case, manifest)
     _add_converters(network, case, manifest)
     _add_generators(network, case, manifest)
@@ -125,52 +127,87 @@ def _add_buses(network, case: PowerSystemCase) -> None:
     )
 
 
+def _branch_source(component: CaseComponent) -> CaseComponent:
+    if "equivalent_transformer" not in component.data and "series_uid" not in component.membership:
+        return component
+    members = component.membership
+    active = members.loc[members.aggregate_uid.notna()].rename(columns={"source_uid": "uid"})
+    return CaseComponent(active, component.parameter, members)
+
+
 def _add_branches(
-    network, case: PowerSystemCase, manifest: PyPSAParameterManifest
+    network, case: PowerSystemCase, manifest: PyPSAParameterManifest, source: CaseComponent
 ) -> None:
-    data = case.network.branch.data
+    data = source.data
     length = pd.to_numeric(data["length_km"], errors="coerce").fillna(0.0)
     effective_length = length.clip(lower=0.001).to_numpy()
     r = _positive(
-        _manifest_values(manifest, case.network.branch, "branch_ac_r"),
+        _manifest_values(manifest, source, "branch_ac_r"),
         manifest.spec("branch_ac_r").fallback,
     ) * effective_length
     x = _positive(
-        _manifest_values(manifest, case.network.branch, "branch_ac_x"),
+        _manifest_values(manifest, source, "branch_ac_x"),
         manifest.spec("branch_ac_x").fallback,
     ) * effective_length
     capacitance = _manifest_values(
-        manifest, case.network.branch, "branch_ac_b"
+        manifest, source, "branch_ac_b"
     )
     b = 2 * np.pi * 50 * capacitance * 1e-9 * length.to_numpy()
     circuits = pd.to_numeric(data.get("circuits", 1.0), errors="coerce").fillna(1.0)
     s_nom = _positive(
-        _manifest_values(manifest, case.network.branch, "branch_ac_s_nom"),
+        _manifest_values(manifest, source, "branch_ac_s_nom"),
         manifest.spec("branch_ac_s_nom").fallback,
     ) * circuits.to_numpy()
     dc_p_nom = _positive(
-        _manifest_values(manifest, case.network.branch, "branch_dc_p_nom"),
+        _manifest_values(manifest, source, "branch_dc_p_nom"),
         manifest.spec("branch_dc_p_nom").fallback,
     ) * circuits.to_numpy()
     dc_efficiency = _positive(
         _manifest_values(
-            manifest, case.network.branch, "branch_dc_efficiency"
+            manifest, source, "branch_dc_efficiency"
         ),
         manifest.spec("branch_dc_efficiency").fallback,
     )
+    equivalent = case.network.branch.data
+    if "aggregate_uid" in data:
+        electrical = corridor_values(
+            data, r=r, x=x, b=b, s_nom=s_nom, p_nom=dc_p_nom, efficiency=dc_efficiency
+        ).reindex(equivalent.uid)
+        data = equivalent
+        length = data.length_km
+        voltage_squared = data.voltage_kv.to_numpy(float) ** 2
+        r = electrical.r_pu.to_numpy() * voltage_squared
+        x = electrical.x_pu.to_numpy() * voltage_squared
+        b = electrical.b_pu.to_numpy() / voltage_squared
+        s_nom = electrical.s_nom.to_numpy()
+        dc_p_nom = electrical.p_nom.to_numpy()
+        dc_efficiency = electrical.efficiency.to_numpy()
     extendable = bool(case.config["backend"]["pypsa"]["branch_extendable"])
     current = data.get("current_type", pd.Series("AC", index=data.index)).astype(
         "string"
     ).fillna("AC")
     ac = current.str.upper().eq("AC").to_numpy()
-    if ac.any():
+    transformer = data.get("equivalent_transformer", pd.Series(False, index=data.index)).to_numpy(bool)
+    if transformer.any():
+        rated = s_nom[transformer]
         network.add(
-            "Line", data.loc[ac, "uid"].astype(str),
-            bus0=data.loc[ac, "from_bus_uid"].astype(str).to_numpy(),
-            bus1=data.loc[ac, "to_bus_uid"].astype(str).to_numpy(),
-            r=np.nan_to_num(r[ac]), x=np.nan_to_num(x[ac]),
-            b=np.nan_to_num(b[ac]), s_nom=np.nan_to_num(s_nom[ac]),
-            length=length.loc[ac].to_numpy(), carrier="AC",
+            "Transformer", data.loc[transformer, "uid"].astype(str),
+            bus0=data.loc[transformer, "from_bus_uid"].astype(str).to_numpy(),
+            bus1=data.loc[transformer, "to_bus_uid"].astype(str).to_numpy(),
+            r=electrical.r_pu.to_numpy()[transformer] * rated,
+            x=electrical.x_pu.to_numpy()[transformer] * rated,
+            b=electrical.b_pu.to_numpy()[transformer] / rated,
+            s_nom=rated, s_nom_extendable=extendable,
+        )
+    line = ac & ~transformer
+    if line.any():
+        network.add(
+            "Line", data.loc[line, "uid"].astype(str),
+            bus0=data.loc[line, "from_bus_uid"].astype(str).to_numpy(),
+            bus1=data.loc[line, "to_bus_uid"].astype(str).to_numpy(),
+            r=np.nan_to_num(r[line]), x=np.nan_to_num(x[line]),
+            b=np.nan_to_num(b[line]), s_nom=np.nan_to_num(s_nom[line]),
+            length=length.loc[line].to_numpy(), carrier="AC",
             s_nom_extendable=extendable,
         )
     if (~ac).any():
@@ -340,10 +377,17 @@ def _add_storage(
 
 def _add_load(network, case: PowerSystemCase) -> None:
     data = case.load["demand_mw"].sum("class")
+    buses = case.load.coords.get("bus_uid", data.uid).values.astype(str)
+    unknown = pd.Index(buses).difference(network.buses.index)
+    if not unknown.empty:
+        raise ValueError(
+            f"Case load references unknown buses: {unknown[:5].tolist()}. "
+            "Rebuild the case with case_manager.build(overwrite=True), then reload it."
+        )
     names = [f"load:{uid}" for uid in data.uid.values.astype(str)]
     network.add(
         "Load", names,
-        bus=data.uid.values.astype(str),
+        bus=buses,
         p_set=pd.DataFrame(data.values, index=network.snapshots, columns=names),
     )
 

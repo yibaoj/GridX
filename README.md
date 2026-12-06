@@ -372,12 +372,14 @@ NetCDF写入保留同步调度，避免过大的并发内存占用。数据年�
 3. population按面积汇总；load按面积或辅助数据守恒分配；resource按相交面积进行
    intensive加权；所有时序转换到配置时区和时间步。
 4. 把bus、branch、generator和storage映射到cell。
-5. generator、storage和load按各自配置匹配电气bus。默认候选为
-   `bus_subclasses=["station_bus"]`；同位置多bus按各自配置的
-   `voltage_preference="high"`或`"low"`选择。
+5. 发电和储能使用 `[asset_bus_mapping]`，负荷使用 `[load_bus_mapping]`。两组各自
+   配置 `bus_subclasses`，默认只匹配 `station_bus`，空列表允许所有母线子类。
+   等距离时按各组的 `voltage_preference` 选择电压。
 
-资产映射保留`bus_uid`、距离、空间单元、admin UID和同区域标志。当前流程会强制选择
-候选station bus；正式case应增加最大距离规则，把异常远距离匹配设为unresolved。
+`prefer_same_admin = true` 优先匹配与对象所在网格具有同一 `admin_uid` 的候选母线。
+该 ID 来自 `[cell].levels` 和 `level_priority` 生成的网格，当前陆地按省、海上按海域。
+同区没有符合母线子类的候选时，从全部合格候选中选最近的母线。
+映射结果保留 `bus_uid`、距离、空间单元、admin UID 和同区域标志。
 
 load是extensive量，拆分后保持总量；resource是intensive量，使用面积加权平均。
 `method="auxiliary"`使用映射至目标cell后的辅助值并在每个源区域内归一化。
@@ -401,10 +403,31 @@ standard和mapping使用相同plot API、投影、配色和图例规则。
 筛选电压、状态和容量，重建最大连通子图，复用mapping接口重新挂接generator、storage
 和load，解析参数，并按bus或cell聚合资产。
 
-`case.toml`中`[generator]`和`[storage]`各自集中配置状态/容量筛选、母线匹配和聚合，
-`[load]`配置负荷匹配和聚合。`mapping_method="geometry"`使用原始几何匹配母线
-（`"cell"`改用cell中心）；`aggregate_by="bus"`按母线聚合（也可选`"cell"`）。
-公共参数聚合规则仍放在`[aggregation]`，修改配置后用`build(overwrite=True)`重建算例。
+Case 的 `[generator]` 和 `[storage]` 配置状态、容量筛选和聚合，`[load]` 配置负荷聚合。
+原 Mapping 母线仍在 Case 网络时直接继承。母线退出或原关联缺失时，调用 Mapping 的匹配接口，
+使用 `mapping.toml` 中同一套母线匹配规则。传入 Mapping manager 或已加载的 `MappedData` 都可使用。
+`aggregate_by="bus"` 按最终母线聚合，资产 `aggregate_by="cell"` 在网格内按电气母线分组。
+参数的求和与布尔聚合规则放在 `[parameters]` 的 `sum_parameter_names` 和
+`boolean_parameter_names`。修改配置后用 `build(overwrite=True)` 重建算例。
+
+`[network].abstract` 默认留空，保留详细网。设为 `"admin"` 时，`aggregate_by`
+可选 `"province"` 或 `"city"`。设为 `"cell"` 时，可选 `"mapping"` 或
+`"custom"`，后者要求 `custom_grid_file` 指向含唯一 `uid` 的多边形文件。市界可用
+`python config/prepare_datav_city_boundaries.py` 下载到 `data/`，随后重建标准层
+`spatial` 并重新加载 mapping；现有资源网格无需重建。
+
+网络筛选、连通性检查和原始母线挂接之后，详细网和抽象网都会先合并无设备或注入的
+同电压、同电流类型二度 junction。串联阻抗统一到 1 MVA 基准后相加，容量取各段最小值。
+Mapping 或 Case 已挂接发电、储能或负荷的节点，以及变压器、换流器和接口端点均保留。
+随后若启用空间抽象，同一单元的交流和直流母线分别
+保留一个等值母线，各自取最高电压。行政区模式下海上母线可按海域网格归并，
+已有全国拓扑中远离边界覆盖的外部节点单独保留并记录。区内支路随母线收缩，
+跨区交流支路在统一基准上
+按复阻抗并联，容量相加；不同额定电压的交流走廊在 PyPSA 中表示为带走廊阻抗的
+等值变压器。直流走廊继续使用可控 Link。Case 中保存源成员与已解析参数；缺失参数
+仍在后端转换时按 manifest 检查。成员表位于 `case.network.bus.membership` 和
+`case.network.branch.membership`，支路 `disposition="internal"` 表示被空间收缩，`series_uid` 和 `series_order` 记录串联链及其成员顺序。
+跨电压交流走廊在 Case 中属于 `network.branch`，并标记 `equivalent_transformer=True`。
 
 ```python
 from src.case import PowerSystemCaseManager
@@ -441,6 +464,15 @@ co2_intensity / efficiency`组装，carrier细化到`class:subclass`。规划扩
 
 当前按`bus/cell + class + subclass`聚合适用于连续ED、规划和聚类UC。聚合会丢失单机
 二进制启停轨迹，启动/停机参数虽然保留，但在连续PyPSA generator中不会生效。
+
+`spatial_levels` 选择地图显示的边界，可组合 `"province"`、`"marine_zone"`、`"city"`。
+它只控制底图边界，保留数据范围和绘图对象。传 `[]` 可隐藏边界。城市边界来自标准层
+`spatial`，即使 Mapping 网格按省级划分也能显示。Case 在当前算例范围内绘制边界。
+
+绘图的 `year` 只选择负荷和资源的时间坐标。Standard 和 Mapping 的时序图默认
+选择 2024 年。Case 时序图默认使用算例保存的整个时段，显式传入 `year`
+只在该时段内取该年份。Case 网络图直接使用最终算例的母线和支路，电气断面
+在构建时由 `[snapshot].at` 确定，空值使用 `[time].start`。
 
 case绘图与standard/mapping保持相同API，只返回Figure：
 

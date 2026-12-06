@@ -94,7 +94,8 @@ class _LoadStandardizer(_Standardizer):
         region_names = list(load.columns)
         source_names = raw_names or region_names
         uid = [f"figshare:{name}" for name in source_names]
-        spatial = self.manager.load("spatial").set_index("name")
+        spatial = self.manager.load("spatial")
+        spatial = spatial.loc[spatial.level.eq("province")].set_index("name")
         missing_locations = set(region_names).difference(spatial.index)
         if missing_locations:
             raise ValueError(

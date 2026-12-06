@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 import tomllib
 
@@ -15,10 +16,12 @@ from ..mapping import MappedData, SpatiotemporalMappingManager
 from ..standard import StandardNetwork
 from .region import select_region, largest_internal_network
 from .interface import build_interface, empty_interface, interface_capacities
-from .aggregate import aggregate_assets, aggregate_load
+from .aggregate import aggregate_assets, aggregate_load, route_load_to_buses
 from .io import CASE_DATASETS, case_outputs, load_case, load_case_dataset, save_case
 from .model import CaseComponent, CaseNetwork, PowerSystemCase
 from .network import filter_network
+from .network_aggregation import aggregate_network
+from .network_series import contract_series
 from .parameter import resolve_parameters
 from .remap import remap_assets, remap_load
 from .time import select_time
@@ -40,7 +43,8 @@ class PowerSystemCaseManager:
             self.config = tomllib.load(file)
         if "at" in self.config.get("time", {}):
             raise ValueError("Move case [time].at to [snapshot].at.")
-        self.output_root = path.resolve().parents[1] / self.config["general"]["output_root"]
+        self.project_root = path.resolve().parents[1]
+        self.output_root = self.project_root / self.config["general"]["output_root"]
         if isinstance(mapped_data, SpatiotemporalMappingManager):
             self.mapping_manager = mapped_data
             self.mapped_data = None
@@ -138,7 +142,19 @@ class PowerSystemCaseManager:
     def plot(self, dataset_id: str, **kwargs: object):
         """Return a case figure without displaying or saving it."""
 
-        return self.load().plot(dataset_id, **kwargs)
+        case = self.load()
+        if case.admin_spatial is None and kwargs.get("spatial") is None:
+            from ..visualization.spatial import spatial_background
+
+            try:
+                admin = (
+                    self.mapped_data.admin_spatial if self.mapped_data is not None
+                    else self.mapping_manager.standard_data.load("spatial")
+                )
+            except FileNotFoundError:
+                admin = None
+            kwargs["spatial"] = spatial_background(case.spatial, admin)
+        return case.plot(dataset_id, **kwargs)
 
     def close(self) -> None:
         """Close and release the cached complete case, if loaded."""
@@ -169,12 +185,12 @@ class PowerSystemCaseManager:
 
         options = self.config
         case_at = options.get("snapshot", {}).get("at") or options["time"].get("start")
-        mapped_data = (
+        mapping_input = (
             self.mapped_data
             if self.mapped_data is not None
             else self.mapping_manager.load()
         )
-        mapped_data, boundary = select_region(mapped_data, options.get("spatial", {}))
+        mapped_data, boundary = select_region(mapping_input, options.get("spatial", {}))
         network_data, branch_mapping = filter_network(
             mapped_data.network, options["network"], largest=boundary is None, at=case_at
         )
@@ -213,15 +229,8 @@ class PowerSystemCaseManager:
                 capacity = interface_capacities(crossing, resolved)
                 interface = build_interface(crossing, retained, capacity, options["spatial"].get("interface", {}))
         cells = mapped_data.spatial
-        common = {
-            "buses": network_data.bus,
-            "cells": cells,
-            "metric_crs": str(options["general"]["metric_crs"]),
-            "random_seed": int(options["general"]["random_seed"]),
-            "bus_subclasses": list(
-                options["network"].get("bus_subclasses", [])
-            ),
-        }
+        mapping = self.mapping_manager if self.mapping_manager is not None else mapping_input
+        remap_options = {"buses": network_data.bus, "cells": cells, "match_buses": mapping.match_buses}
         generator = remap_assets(
             _filter_assets(
                 mapped_data.generator, options["generator"],
@@ -229,8 +238,7 @@ class PowerSystemCaseManager:
                 at=case_at,
             ),
             dataset_id="generator",
-            options=options["generator"],
-            **common,
+            **remap_options,
         )
         storage_input = mapped_data.storage
         overrides = options["storage"].get("valid_from_overrides", {})
@@ -246,13 +254,11 @@ class PowerSystemCaseManager:
                 at=case_at,
             ),
             dataset_id="storage",
-            options=options["storage"],
-            **common,
+            **remap_options,
         )
         load = remap_load(
             select_time(mapped_data.load, options["time"]),
-            options=options["load"],
-            **common,
+            **remap_options,
         )
         resource = select_time(mapped_data.resource, options["time"])
         load_cells = load
@@ -274,15 +280,47 @@ class PowerSystemCaseManager:
                 dataset_id="storage", component="storage", at=at,
             ),
         })
-        aggregation = options["aggregation"]
+        network = CaseNetwork(
+            bus=_component(network_data.bus, parameters["bus"]),
+            branch=_component(network_data.branch, parameters["branch"]),
+            transformer=_component(network_data.transformer, parameters["transformer"]),
+            converter=_component(network_data.converter, parameters["converter"]),
+            branch_mapping=branch_mapping,
+        )
+        protected = set(interface.data.internal_bus_uid)
+        for attachments in (mapping_input.generator, mapping_input.storage, mapping_input.load,
+                            generator, storage, load):
+            if "bus_uid" in attachments:
+                protected.update(attachments["bus_uid"].values)
+        network = contract_series(network, protected)
+        abstract = str(options["network"].get("abstract", "")).strip()
+        if abstract:
+            network, route = aggregate_network(
+                network, mapped_data, options["network"], at=case_at,
+                metric_crs=str(options["general"]["metric_crs"]), project_root=self.project_root,
+            )
+            outside = network.bus.membership.assignment.eq("outside_units").sum()
+            if outside:
+                region_report.append(dict(check="network_abstraction", component="bus",
+                    name="outside_units", status="warning", value=int(outside),
+                    detail="Uncovered external endpoints were retained as individual buses."))
+            if not interface.data.empty:
+                interface = replace(interface, data=interface.data.assign(
+                    internal_bus_uid=interface.data.internal_bus_uid.map(route),
+                ))
+        parameter_rules = options["parameters"]
         aggregate_options = {
-            "buses": network_data.bus,
+            "buses": network.bus.data,
             "cells": cells,
-            "sum_names": list(aggregation.get("sum_parameter_names", [])),
+            "sum_names": list(parameter_rules.get("sum_parameter_names", [])),
             "boolean_names": list(
-                aggregation.get("boolean_parameter_names", [])
+                parameter_rules.get("boolean_parameter_names", [])
             ),
         }
+        if abstract:
+            generator = generator.assign(bus_uid=generator.bus_uid.map(route))
+            storage = storage.assign(bus_uid=storage.bus_uid.map(route))
+            load = route_load_to_buses(load, route)
         generator, parameters["generator"], generator_membership = aggregate_assets(
             generator, parameters["generator"], dataset_id="generator",
             method=str(options["generator"]["aggregate_by"]), **aggregate_options,
@@ -291,28 +329,11 @@ class PowerSystemCaseManager:
             storage, parameters["storage"], dataset_id="storage",
             method=str(options["storage"]["aggregate_by"]), **aggregate_options,
         )
-        if options["generator"]["aggregate_by"] == "cell":
-            generator = remap_assets(
-                generator, dataset_id="generator",
-                options=options["generator"], **common,
-            )
-        if options["storage"]["aggregate_by"] == "cell":
-            storage = remap_assets(
-                storage, dataset_id="storage",
-                options=options["storage"], **common,
-            )
         load = aggregate_load(load, str(options["load"]["aggregate_by"]))
-        network = CaseNetwork(
-            bus=_component(network_data.bus, parameters["bus"]),
-            branch=_component(network_data.branch, parameters["branch"]),
-            transformer=_component(
-                network_data.transformer, parameters["transformer"]
-            ),
-            converter=_component(network_data.converter, parameters["converter"]),
-            branch_mapping=branch_mapping,
-        )
         validation = _validate_case(
-            network_data, generator, storage, load, load_cells,
+            StandardNetwork(network.bus.data, network.branch.data,
+                            network.transformer.data, network.converter.data),
+            generator, storage, load, load_cells,
             mapped_data.population, resource,
             generator_membership,
             dict(options["backend"]["pypsa"].get("resource_class_mapping", {})),
@@ -333,6 +354,7 @@ class PowerSystemCaseManager:
             validation=validation,
             config=self.config,
             interface=interface,
+            admin_spatial=mapped_data.admin_spatial,
         ), self.output_root)
 
 
@@ -455,7 +477,7 @@ def _validate_load_profiles(
     variable = "demand_mw"
     values = np.asarray(load[variable].values, dtype=float)
     cell_values = np.asarray(load_cells[variable].values, dtype=float)
-    load_uids = load["uid"].values.astype(str)
+    load_uids = load.coords.get("bus_uid", load["uid"]).values.astype(str)
     bus_uids = set(buses["uid"].astype(str))
     missing_buses = sorted(set(load_uids).difference(bus_uids))
     finite = np.isfinite(values)

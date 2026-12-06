@@ -12,11 +12,12 @@ import xarray as xr
 from src.app import UnitCommitmentApplication
 from src.app.uc.manager import _optimize, _validate_dispatch
 from src.case.backends.manifest import load_pypsa_manifest
-from src.case.aggregate import aggregate_load
+from src.case.aggregate import aggregate_load, route_load_to_buses
 from src.case.manager import _validate_load_profiles
 from src.case.plot import _prepare_case_load_points
 from src.case.remap import remap_assets, remap_load
 from src.case.time import select_time
+from src.mapping import MappedData, SpatiotemporalMappingManager
 
 
 def _load() -> xr.Dataset:
@@ -36,6 +37,19 @@ def _load() -> xr.Dataset:
         },
         attrs={"timezone": "Asia/Shanghai", "time_step": "1h"},
     )
+
+
+def test_case_load_routes_preserve_full_arrow_bus_uids():
+    load = _load().assign_coords(bus_uid=("uid", ["source:1", "source:2"]))
+    route = pd.Series(
+        ["network:city:city_boundaries:370100:ac", "network:city:city_boundaries:370200:ac"],
+        index=["source:1", "source:2"], dtype="string[pyarrow]",
+    )
+    result = aggregate_load(route_load_to_buses(load, route), "bus")
+    assert result.bus_uid.values.tolist() == route.tolist()
+    np.testing.assert_allclose(result.demand_mw.sum("uid"), load.demand_mw.sum("uid"))
+    with pytest.raises(ValueError, match="source:2"):
+        route_load_to_buses(load, route.iloc[:1])
 
 
 def test_bus_load_aggregation_conserves_power() -> None:
@@ -114,7 +128,7 @@ def test_case_load_points_use_bus_geometry_and_peak_power(geometry) -> None:
     assert metadata["unit"] == "MW"
 
 
-def test_case_object_config_blocks_support_asset_and_load_remapping() -> None:
+def test_mapping_manager_supports_case_asset_and_load_remapping() -> None:
     with open("config/case.toml", "rb") as file:
         config = tomllib.load(file)
     cells = gpd.GeoDataFrame({
@@ -124,25 +138,52 @@ def test_case_object_config_blocks_support_asset_and_load_remapping() -> None:
     buses = cells.iloc[:1].assign(
         uid="bus:1", subclass="station_bus", voltage_kv=500.0
     )
-    common = dict(
-        buses=buses, cells=cells, metric_crs=config["general"]["metric_crs"],
-        random_seed=config["general"]["random_seed"],
-        bus_subclasses=config["network"]["bus_subclasses"],
-    )
+    mapping = SpatiotemporalMappingManager()
+    common = dict(buses=buses, cells=cells, match_buses=mapping.match_buses)
     for dataset_id in ("generator", "storage"):
         result = remap_assets(
             cells.assign(uid=["asset:1", "asset:2"]),
-            dataset_id=dataset_id, options=config[dataset_id], **common,
+            dataset_id=dataset_id, **common,
         )
         assert result["bus_uid"].tolist() == ["bus:1", "bus:1"]
         assert result["bus_mapping_method"].eq("geometry").all()
         assert config[dataset_id]["aggregate_by"] == "bus"
-    load = remap_load(_load(), options=config["load"], **common)
+    load = remap_load(_load(), **common)
     assert load.bus_uid.values.tolist() == ["bus:1", "bus:1"]
     assert aggregate_load(load, config["load"]["aggregate_by"]).sizes["uid"] == 1
-    assert set(config["aggregation"]) == {
+    assert set(config["parameters"]) == {
+        "at",
         "sum_parameter_names", "boolean_parameter_names"
     }
+
+
+def test_case_inherits_retained_bus_and_only_remaps_missing_bus():
+    with open("config/mapping.toml", "rb") as file:
+        config = tomllib.load(file)
+    config["load_bus_mapping"]["bus_subclasses"] = ["junction_bus"]
+    mapped = MappedData(*([None] * 8), config=config)
+    cells = gpd.GeoDataFrame({
+        "spatial_uid": ["cell:a", "cell:b"], "admin_uid": ["admin:1"] * 2,
+    }, geometry=[Point(110, 35), Point(111, 35)], crs="EPSG:4326")
+    cells["centre_geometry"] = cells.geometry
+    buses = cells.assign(uid=["station", "long-junction-uid"], subclass=["station_bus", "junction_bus"],
+                         voltage_kv=500)
+    common = dict(buses=buses, cells=cells, match_buses=mapped.match_buses)
+
+    original = cells.assign(uid=["asset:a", "asset:b"], bus_uid=["long-junction-uid", "removed"],
+                            bus_mapping_method="existing")
+    for dataset_id in ("generator", "storage"):
+        assets = remap_assets(original, dataset_id=dataset_id, **common)
+        assert assets.bus_uid.tolist() == ["long-junction-uid", "station"]
+        assert assets.bus_mapping_method.tolist() == ["existing", "geometry"]
+    assert original.bus_uid.tolist() == ["long-junction-uid", "removed"]
+
+    source = _load().assign_coords(bus_uid=("uid", np.array(["station", "removed"], dtype=str))).chunk({"uid": 1})
+    result = remap_load(source, **common)
+    assert result.bus_uid.values.tolist() == ["station", "long-junction-uid"]
+    xr.testing.assert_identical(result.demand_mw.reset_coords(drop=True),
+                                source.demand_mw.reset_coords(drop=True))
+
 
 
 def test_pypsa_manifest_controls_units_and_fallbacks() -> None:

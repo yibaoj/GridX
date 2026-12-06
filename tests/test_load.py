@@ -37,8 +37,8 @@ def _standardizer(monkeypatch, tmp_path, *, years=(2024, 2025)):
     monkeypatch.setattr(pd, "ExcelFile", Book)
     monkeypatch.setattr(pd, "read_excel", lambda book, sheet_name, **_: book.frames[sheet_name].copy())
     spatial = gpd.GeoDataFrame(
-        {"name": ["北京市", "山东省"]},
-        geometry=[Point(116, 40), Point(117, 36)], crs="EPSG:4326")
+        {"name": ["北京市", "山东省", "北京市"], "level": ["province", "province", "city"]},
+        geometry=[Point(116, 40), Point(117, 36), Point(116, 39)], crs="EPSG:4326")
     manager = SimpleNamespace(
         datasets={"load": dict(source_ids=["old", "new"], output="load.nc",
                                options=dict(years=years, timezone="Asia/Shanghai", interval="1h"))},
@@ -55,6 +55,7 @@ def test_load_merges_years_aligns_provinces_and_records_source(monkeypatch, tmp_
                                [[1000, 2000], [3000, 4000], [10000, 20000], [30000, 40000]])
     assert data.load_source_id.values.tolist() == ["old", "old", "new", "new"]
     assert data.attrs["source_id"] == "old;new"
+    assert data.geometry.values.tolist() == ["POINT (116 40)", "POINT (117 36)"]
 
 
 def test_load_rejects_duplicate_source_year(monkeypatch, tmp_path):

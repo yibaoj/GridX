@@ -11,7 +11,7 @@ REQUIRED_COLUMNS = (
     "uid", "class", "subclass", "internal_bus_uid", "external_bus_uid",
     "rated_power_mw", "direction", "source_uid", "source_component", "geometry",
 )
-OPTIONAL_COLUMNS = ("voltage_kv", "current_type", "capacity_method")
+OPTIONAL_COLUMNS = ("voltage_kv", "current_type", "capacity_method", "internal_at_start")
 PARAMETERS = {
     "power_min_pu": (0.0, "p.u."), "power_max_pu": (1.0, "p.u."),
     "energy_min_pu": (0.0, "p.u."), "energy_max_pu": (1.0, "p.u."),
@@ -49,7 +49,8 @@ def build_interface(branches, internal_uids, capacities, options) -> CaseCompone
             internal_bus_uid=internal, external_bus_uid=f"external:{uid}",
             rated_power_mw=float(capacity), direction=options['direction'], source_uid=asset.uid,
             source_component="branch", geometry=asset.geometry, voltage_kv=asset.voltage_kv,
-            current_type=asset.current_type, capacity_method="resolved_case_parameters"))
+            current_type=asset.current_type, capacity_method="resolved_case_parameters",
+            internal_at_start=internal == asset.from_bus_uid))
         parameters.extend(dict(uid=uid, name=name, value=value, unit=PARAMETERS[name][1],
                                group="economic" if name.startswith("marginal_cost") else "technical",
                                component="interface", match_result="configured",

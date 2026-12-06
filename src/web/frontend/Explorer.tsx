@@ -1,7 +1,7 @@
 import {useDeferredValue,useEffect,useMemo,useState} from 'react';
 import {Box,Layers,Search,X,Map as MapIcon,SlidersHorizontal,Info,ArrowUpRight,RotateCcw,ChevronDown,Check} from 'lucide-react';
 import type {Bootstrap,Overview,MapSettings,GeoFeature,Province,NetworkFilter} from './types';
-import {useLayer,layerNames,stages,stageDescriptions,format,featureId,labels,valueUnit} from './data';
+import {useLayer,layerNames,stages,stageDescriptions,format,featureId,labels,networkVoltageLabel,valueUnit} from './data';
 import {assetDisplayFeatures,boundsOf,isStandardGeneration,uniqueFeatures} from './geometry';
 import MapCanvas from './MapCanvas';
 import NetworkLegend,{NetworkActions} from './NetworkLegend';
@@ -104,7 +104,7 @@ export default function Explorer({config,overview,settings,setSettings,province,
           {settings.threeD&&!fallback&&settings.layer!=='network'&&<label className="height-control"><span className="term-label">高度比例<TermHelp term="height"/></span><span>{settings.height.toFixed(1)}×</span><input aria-label="高度比例" type="range" min="0.2" max="3" step="0.2" value={settings.height} onChange={e=>update({height:Number(e.target.value)})}/><small>高度编码：{settings.layer==='population'?'log10(人口 + 1)':unit}</small></label>}
         </div></div>}
       </div>
-      {selected&&data&&<aside className="detail-panel" aria-label="对象详情"><div className="detail-heading"><span>对象详情</span><button className="icon-button" aria-label="关闭详情" onClick={()=>setSelected(undefined)}><X size={18}/></button></div><h2>{selectedName}</h2><div className="detail-id"><code>{featureId(selected)}</code><TermHelp term="stableId"/></div><div className="detail-value">{format(settings.layer==='network'?selected.properties.voltage_kv:selected.properties.__value,2)}<span>{settings.layer==='network'?'kV':unit}</span></div>
+      {selected&&data&&<aside className="detail-panel" aria-label="对象详情"><div className="detail-heading"><span>对象详情</span><button className="icon-button" aria-label="关闭详情" onClick={()=>setSelected(undefined)}><X size={18}/></button></div><h2>{selectedName}</h2><div className="detail-id"><code>{featureId(selected)}</code><TermHelp term="stableId"/></div><div className="detail-value">{network?networkVoltageLabel(selected.properties.voltage_kv,selected.properties.current_type):<>{format(selected.properties.__value,2)}<span>{unit}</span></>}</div>
         {selected.properties.__count&&<p className="muted">包含 {format(selected.properties.__count)} 个位置；放大地图可查看明细。</p>}
         <dl className="detail-meta"><div><dt>数据层</dt><dd>{stages[settings.stage]}<TermHelp term={settings.stage}/></dd></div><div><dt>年份</dt><dd>{overview.year}</dd></div>
           {isStandardGeneration(settings) && selected.geometry.type==='Point' && <div><dt>经度 / 纬度</dt><dd>{selected.geometry.coordinates.slice(0,2).map(value=>`${format(value,6)}°`).join(' / ')}</dd></div>}

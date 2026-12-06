@@ -15,7 +15,9 @@ from shapely.ops import linemerge
 INTERFACE_COLOR = '#9b32b2'
 FLOW_LINE_STYLES = {'dc': '--', 'ac': '-', 'interface': '-.'}
 IDLE_COLOR = '#b8bfbd'
-PARTICLE_COLOR = '#9ca5a8'
+PARTICLE_COLOR = '#aeb6b9'
+PARTICLE_SIZE = 7
+FLOW_LINE_WIDTH = .85
 EQUIPMENT_MARKERS = {'converter': ('^', 4), 'transformer': ('P', -4)}
 BUS_STYLES = (
     ('junction_bus', 'o', 12),
@@ -25,17 +27,25 @@ BUS_STYLES = (
 
 
 def interface_geometry(buses, interfaces, minimum_voltage_kv=None):
-    """Keep source routes; place virtual nodes at the external route endpoints."""
+    """Draw interfaces at their external endpoint and their current case bus."""
     lines = interfaces.copy()
     if minimum_voltage_kv is not None:
         lines = lines.loc[lines.voltage_kv.ge(minimum_voltage_kv)]
+        buses = buses.loc[buses.voltage_kv.ge(minimum_voltage_kv)]
     lines = lines.loc[lines.internal_bus_uid.isin(buses.uid)].copy()
     points = buses.set_index('uid').geometry.representative_point()
     external = []
     for row in lines.itertuples():
         route = _route(row.geometry)
         endpoints = [Point(route.coords[0]), Point(route.coords[-1])]
-        external.append(max(endpoints, key=points[row.internal_bus_uid].distance))
+        internal_at_start = getattr(row, "internal_at_start", None)
+        if pd.notna(internal_at_start):
+            external.append(endpoints[int(internal_at_start)])
+        else:
+            external.append(max(endpoints, key=points[row.internal_bus_uid].distance))
+    if "aggregate_unit_uid" in buses and len(lines):
+        lines.geometry = [LineString([points[uid], end])
+                          for uid, end in zip(lines.internal_bus_uid, external)]
     virtual = gpd.GeoDataFrame(dict(uid=lines.external_bus_uid.to_numpy(),
         voltage_kv=lines.voltage_kv.to_numpy(), subclass='external_bus'),
         geometry=external, crs=buses.crs)
@@ -51,9 +61,12 @@ def draw_interfaces(figure, buses, interfaces, *, map_crs, language, minimum_vol
     lines, virtual = interface_geometry(buses, interfaces, minimum_voltage_kv)
     if lines.empty:
         return
+    from ..standard.plot import capacity_line_widths
+
     lines, virtual = lines.to_crs(map_crs), virtual.to_crs(map_crs)
+    widths = capacity_line_widths(lines.get("rated_power_mw", pd.Series(np.nan, index=lines.index)))
     for axis in figure.axes:
-        lines.plot(ax=axis, color=INTERFACE_COLOR, linestyle='-.', linewidth=.5, alpha=.75, zorder=8)
+        lines.plot(ax=axis, color=INTERFACE_COLOR, linestyle='-.', linewidth=widths.to_numpy(), alpha=.75, zorder=8)
         virtual.plot(ax=axis, color=INTERFACE_COLOR, marker='D', markersize=3,
                      edgecolor='white', linewidth=.2, zorder=9)
         _expand_extent(axis, lines)
@@ -69,6 +82,8 @@ def plot_flow_map(buses, flows, *, spatial, snapshot, map_crs, china_inset,
     """Use uniform line widths, loading colors and optional moving direction markers."""
     from ..standard.plot import map_axes, draw_background, draw_boundaries, finish_map
     figure, axes = map_axes(spatial, china_inset=china_inset, figsize=figsize)
+    if animate:
+        figure.subplots_adjust(bottom=.15)
     buses, flows = buses.to_crs(map_crs).copy(), flows.to_crs(map_crs).copy()
     buses['geometry'] = buses.geometry.representative_point()
     points = buses.set_index('uid').geometry
@@ -94,9 +109,8 @@ def plot_flow_map(buses, flows, *, spatial, snapshot, map_crs, china_inset,
                 route = LineString(list(route.coords)[::-1])
             active = abs(row.p0_mw) > 1e-3
             color = cmap(norm(row.loading_pu)) if active else IDLE_COLOR
-            width = .85
             x, y = route.xy
-            axis.plot(x, y, color=color, linewidth=width,
+            axis.plot(x, y, color=color, linewidth=FLOW_LINE_WIDTH,
                       linestyle=FLOW_LINE_STYLES.get(row.kind, ':'), zorder=3)
             if row.kind in EQUIPMENT_MARKERS:
                 marker, offset = EQUIPMENT_MARKERS[row.kind]
@@ -115,13 +129,13 @@ def plot_flow_map(buses, flows, *, spatial, snapshot, map_crs, china_inset,
                     start, end = (.43, .57) if row.p0_mw > 0 else (.57, .43)
                     a, b = route.interpolate(start, normalized=True), route.interpolate(end, normalized=True)
                     axis.annotate('', xy=(b.x,b.y), xytext=(a.x,a.y),
-                        arrowprops=dict(arrowstyle='-|>', color=color, lw=width, mutation_scale=9), zorder=5)
+                        arrowprops=dict(arrowstyle='-|>', color=color, lw=FLOW_LINE_WIDTH, mutation_scale=9), zorder=5)
                 if label_flows:
                     p = route.interpolate(.6, normalized=True)
                     axis.text(p.x,p.y,f'{abs(row.p0_mw):,.0f}',fontsize=6,zorder=7)
         if animate:
-            particles = axis.scatter([], [], s=7, c=PARTICLE_COLOR,
-                                     edgecolors='white', linewidths=.25, zorder=7)
+            particles = axis.scatter([], [], s=PARTICLE_SIZE, c=PARTICLE_COLOR,
+                                     edgecolors='none', alpha=.85, zorder=7)
             motion.append((particles,routes))
         for order, (subclass, marker, size) in enumerate(BUS_STYLES, start=9):
             layer = buses.loc[buses.subclass.eq(subclass)]
@@ -132,30 +146,46 @@ def plot_flow_map(buses, flows, *, spatial, snapshot, map_crs, china_inset,
         title = ('电网潮流' if language == 'zh' else 'Network power flow') + f' | {snapshot}'
         finish_map(axis,title if index == 0 else '')
     zh = language == 'zh'
-    handles = [Line2D([], [], color=IDLE_COLOR, linestyle=style, label=label)
-               for style, label in zip(FLOW_LINE_STYLES.values(),
-                   ('直流线路', '交流线路', '省间联络线（Interface）') if zh else
-                   ('DC line', 'AC line', 'Interregional line (Interface)'), strict=True)]
-    handles += [Line2D([], [], marker=marker, color=IDLE_COLOR, linestyle='none',
-                       markeredgecolor='#40494d', markersize=5.5, label=label)
-                for (marker, _), label in zip(EQUIPMENT_MARKERS.values(),
-                    ('换流器', '变压器') if zh else ('Converter', 'Transformer'), strict=True)]
-    handles += [Line2D([], [], marker=marker, color=IDLE_COLOR, linestyle='none',
-                       markeredgecolor='#596267',
-                       markersize=np.sqrt(size), label=label)
-                for (_, marker, size), label in zip(BUS_STYLES,
-                    ('连接母线', '站点母线', '虚拟外部母线') if zh else
-                    ('Junction bus', 'Station bus', 'Virtual external bus'), strict=True)]
+    line_handles = [
+        Line2D([], [], color=IDLE_COLOR, linestyle=FLOW_LINE_STYLES[kind],
+               linewidth=1.2, label=label)
+        for kind, label in (
+            ('dc', '直流线路' if zh else 'DC line'),
+            ('ac', '交流线路' if zh else 'AC line'),
+            ('interface', '省间联络线' if zh else 'Interregional line (Interface)'),
+        )
+    ]
+    equipment_handles = [
+        Line2D([], [], marker=marker, color=IDLE_COLOR, linestyle='none',
+               markeredgecolor='#40494d', markersize=5.5, label=label)
+        for (marker, _), label in zip(EQUIPMENT_MARKERS.values(),
+            ('换流器', '变压器') if zh else ('Converter', 'Transformer'), strict=True)
+    ]
+    bus_handles = [
+        Line2D([], [], marker=marker, color=IDLE_COLOR, linestyle='none',
+               markeredgecolor='#596267', markersize=np.sqrt(size), label=label)
+        for (_, marker, size), label in zip(BUS_STYLES,
+            ('连接母线', '站点母线', '虚拟外部母线') if zh else
+            ('Junction bus', 'Station bus', 'Virtual external bus'), strict=True)
+    ]
     if animate:
-        handles.append(Line2D([],[],marker='.',color=PARTICLE_COLOR,linestyle='none',
-                              label='移动点表示流向（速度无物理含义）' if zh else 'Moving dots: direction only'))
+        equipment_handles.append(Line2D(
+            [], [], marker='o', markersize=np.sqrt(PARTICLE_SIZE), color=PARTICLE_COLOR,
+            markeredgewidth=0, linestyle='none',
+            label='移动点表示流向' if zh else 'Moving dots: flow direction',
+        ))
+    handles = [*line_handles, *bus_handles, *equipment_handles]
     if active_flows.loading_pu.isna().any():
         handles.append(Line2D([], [], color=cmap(np.nan),
                               label='有潮流，容量未知' if zh else 'Flow with unknown limit'))
-    axes[0].legend(handles=handles,loc='lower left',ncol=2,fontsize=7,framealpha=.85).set_zorder(20)
+    if animate:
+        figure.legend(handles=handles, loc='lower center', bbox_to_anchor=(.5, .025),
+                      ncol=3, fontsize=8, frameon=False, columnspacing=2)
+    else:
+        axes[0].legend(handles=handles,loc='lower left',ncol=2,fontsize=7,framealpha=.85).set_zorder(20)
     bar = figure.colorbar(ScalarMappable(norm=norm,cmap=cmap), ax=axes, shrink=.65, pad=.025)
     bar.set_label('有功负载率 |P| / 容量（非视在功率负载率）' if zh else 'Active-power loading |P| / limit')
-    bar.set_ticks([0,.25,.5,.75,1],labels=['0%','25%','50%','75%','100%'])
+    bar.set_ticks([0,.25,.5,.75,1],labels=['0%','25%','50%','75%','≥100%'])
     if animate:
         from matplotlib.animation import FuncAnimation
 

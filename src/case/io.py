@@ -23,6 +23,10 @@ def save_case(case: PowerSystemCase, root: Path) -> None:
 
     root.mkdir(parents=True, exist_ok=True)
     case.spatial.to_parquet(root / "spatial.parquet", index=False)
+    if case.admin_spatial is not None:
+        case.admin_spatial.to_parquet(root / "admin_spatial.parquet", index=False)
+    else:
+        (root / "admin_spatial.parquet").unlink(missing_ok=True)
     case.population.to_parquet(root / "population.parquet", index=False)
     _write_xarray(case.load, root / "load.nc", "demand_mw")
     _write_xarray(case.resource, root / "resource.nc", "availability_pu")
@@ -38,6 +42,7 @@ def load_case(root: Path, config: dict) -> PowerSystemCase:
     """Load a complete case previously written by :func:`save_case`."""
 
     spatial = gpd.read_parquet(root / "spatial.parquet")
+    admin_spatial = root / "admin_spatial.parquet"
     return PowerSystemCase(
         network=_read_network(root / "network"),
         generator=_read_component(root / "generator"),
@@ -48,6 +53,7 @@ def load_case(root: Path, config: dict) -> PowerSystemCase:
         population=gpd.read_parquet(root / "population.parquet"),
         validation=pd.read_parquet(root / "validation.parquet"),
         config=config,
+        admin_spatial=gpd.read_parquet(admin_spatial) if admin_spatial.exists() else None,
         interface=_read_component(root / "interface") if (root / "interface/data.parquet").exists() else None,
     )
 
@@ -100,7 +106,7 @@ def _write_component(component: CaseComponent, directory: Path) -> None:
 
 def _read_component(directory: Path) -> CaseComponent:
     return CaseComponent(
-        gpd.read_parquet(directory / "data.parquet"),
+        gpd.read_parquet(directory / "data.parquet", to_pandas_kwargs={"types_mapper": pd.ArrowDtype}),
         pd.read_parquet(directory / "parameter.parquet"),
         pd.read_parquet(directory / "membership.parquet"),
     )
