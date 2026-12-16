@@ -23,7 +23,7 @@ boolean_parameter_names = ["committable", "cyclic_state_of_charge"]
 
 [spatial]
 # Empty IDs preserve the complete mapped scope. IDs may identify cells or their admin regions.
-spatial_uids = ["province_boundaries:370000"] # "province_boundaries:370000"
+spatial_uids = "" # "province_boundaries:370000"
 boundary_mode = "interface" # closed / interface
 
 [spatial.interface]
@@ -35,7 +35,7 @@ energy_max_pu = 1.0
 marginal_cost_eur_per_mwh = 50.0
 
 [network]
-abstract = "" # "" / "admin" / "cell"
+abstract = "admin" # "" / "admin" / "cell"
 aggregate_by = "province" # admin: "province" / "city"; cell: "mapping" / "custom"
 # custom_grid_file = "data/network_cells.geojson" # Polygon features with a unique uid.
 minimum_voltage_kv = 500.0

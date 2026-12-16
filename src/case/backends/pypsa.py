@@ -238,6 +238,11 @@ def _add_transformers(
         manifest.spec("transformer_vkr").fallback,
     ) / 100
     x = np.sqrt(np.maximum(vk ** 2 - r ** 2, 0))
+    equivalent = data.get("unbounded", pd.Series(False, index=data.index)).eq(True).fillna(False).to_numpy(bool)
+    # PyPSA requires finite equipment capacities.
+    sn = np.where(equivalent, 1_000_000.0, sn)
+    r = np.where(equivalent, 0.001, r)
+    x = np.where(equivalent, 0.1, x)
     network.add(
         "Transformer", data.uid.astype(str),
         bus0=data.from_bus_uid.astype(str).to_numpy(),
@@ -253,20 +258,22 @@ def _add_converters(
     network, case: PowerSystemCase, manifest: PyPSAParameterManifest
 ) -> None:
     data = case.network.converter.data
+    equivalent = data.get("unbounded", pd.Series(False, index=data.index)).eq(True).fillna(False).to_numpy(bool)
+    capacity = _positive(
+        _manifest_values(manifest, case.network.converter, "converter_p_nom"),
+        manifest.spec("converter_p_nom").fallback,
+    )
+    efficiency = _positive(
+        _manifest_values(manifest, case.network.converter, "converter_efficiency"),
+        manifest.spec("converter_efficiency").fallback,
+    )
     network.add(
         "Link", data.uid.astype(str),
         bus0=data.from_bus_uid.astype(str).to_numpy(),
         bus1=data.to_bus_uid.astype(str).to_numpy(),
-        p_nom=_positive(
-            _manifest_values(manifest, case.network.converter, "converter_p_nom"),
-            manifest.spec("converter_p_nom").fallback,
-        ),
-        efficiency=_positive(
-            _manifest_values(
-                manifest, case.network.converter, "converter_efficiency"
-            ),
-            manifest.spec("converter_efficiency").fallback,
-        ),
+        p_nom=np.where(equivalent, 1_000_000.0, capacity),
+        p_min_pu=np.where(equivalent, -1.0, 0.0),
+        efficiency=np.where(equivalent, 1.0, efficiency),
         carrier="ac_dc_converter",
         p_nom_extendable=bool(
             case.config["backend"]["pypsa"]["converter_extendable"]

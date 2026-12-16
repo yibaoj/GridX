@@ -22,6 +22,15 @@ class UnitCommitmentResult:
     snapshots: pd.DatetimeIndex
     summary: pd.Series
 
+    def plot_options(self, *, start=None, end=None, admin_uids=None, spatial_uids=None) -> dict[str, list[str]]:
+        """List highlight groups and IDs for the same time and area as plot()."""
+
+        from .plot import dispatch_options, prepare_dispatch_data
+
+        return dispatch_options(prepare_dispatch_data(
+            self, start=start, end=end, admin_uids=admin_uids, spatial_uids=spatial_uids,
+        ))
+
     def plot(self, **kwargs):
         """Return a figure from saved operation data without writing a file."""
 

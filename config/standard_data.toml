@@ -9,11 +9,13 @@ output = "spatial.parquet"
 
 [datasets.network]
 processor = "network"
-# First source is OSM PBF; additional sources are independent electrical GeoJSON.
-source_ids = ["osm_china_pbf"]
+# OSM mode allows additional electrical GeoJSON sources.
+# For the UHV-only network use ["china_uhv_network"] and source_adapter = "uhv_csv".
+source_ids = ["china_uhv_network"]
 output = "network"
 
 [datasets.network.options]
+source_adapter = "uhv_csv"
 feature_layer = "power_features"
 preparation_script = "config/prepare_osm_power_network.sh"
 feature_output_prefix = "data/osm/china-power-network"

@@ -3,11 +3,29 @@ from types import SimpleNamespace
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 from shapely.geometry import LineString, Point, box
 
+from src.case.io import _read_network, _write_network
 from src.case.model import CaseComponent, CaseNetwork
 from src.case.network_aggregation import aggregate_network
+
+
+def test_case_network_reads_arrow_list_columns(tmp_path):
+    buses = gpd.GeoDataFrame(
+        {"uid": ["a"], "voltage_levels_kv": pd.Series(
+            [[500.0, 1000.0]], dtype=pd.ArrowDtype(pa.list_(pa.float64()))
+        )},
+        geometry=[Point(111, 30)], crs="EPSG:4326",
+    )
+    bus = CaseComponent(buses, pd.DataFrame(), pd.DataFrame())
+    empty = CaseComponent(buses.iloc[:0], pd.DataFrame(), pd.DataFrame())
+    network = CaseNetwork(bus, empty, empty, empty, pd.DataFrame())
+
+    _write_network(network, tmp_path)
+
+    assert _read_network(tmp_path).bus.data.voltage_levels_kv.iloc[0] == [500.0, 1000.0]
 
 
 def test_city_network_keeps_parallel_capacity_voltage_ratio_and_membership(tmp_path):

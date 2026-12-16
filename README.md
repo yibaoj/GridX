@@ -813,3 +813,13 @@ UC 的 `[storage.models]` 按储能 subclass 选模型。默认使用 `"storage_
 临时研究情景可在 Case 配置的 `[storage.valid_from_overrides]` 中按储能 UID
 写入假设生效日期，例如 `"manual_storage:anduo_tushuo_csp" = "2025-01-01"`。
 原始来源中的建设状态与官方时间仍存于手工数据表。
+
+### 可选的中国特高压规划网络
+
+在 `data/uhv/china_uhv_inventory.csv` 维护工程记录及端点。运行
+`python config/prepare_uhv_network.py` 生成 `data/uhv/china_uhv_network.csv`。
+在 `config/standard_data.toml` 的 `[datasets.network]` 设置
+`source_ids = ["china_uhv_network"]`，在 `[datasets.network.options]` 设置
+`source_adapter = "uhv_csv"`。切换后重建 Standard 的 network、Mapping 的 network
+及其关联的 generator、storage、load，再重建 Case。端点按城市、电流类型和电压等级等值，
+省内等值设备用于规划分析。

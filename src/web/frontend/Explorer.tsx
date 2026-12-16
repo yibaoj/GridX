@@ -1,3 +1,4 @@
+import {busKind,busStyles,layoutBuses} from './networkBus';
 import {useDeferredValue,useEffect,useMemo,useState} from 'react';
 import {Box,Layers,Search,X,Map as MapIcon,SlidersHorizontal,Info,ArrowUpRight,RotateCcw,ChevronDown,Check} from 'lucide-react';
 import type {Bootstrap,Overview,MapSettings,GeoFeature,Province,NetworkFilter} from './types';
@@ -5,7 +6,7 @@ import {useLayer,layerNames,stages,stageDescriptions,format,featureId,labels,net
 import {assetDisplayFeatures,boundsOf,isStandardGeneration,uniqueFeatures} from './geometry';
 import MapCanvas from './MapCanvas';
 import NetworkLegend,{NetworkActions} from './NetworkLegend';
-import {AUTO_NETWORK,automaticVoltageFloor,filterNetworkFeatures,networkVoltageLevels,visibleNetworkVoltages} from './networkFilter';
+import {AUTO_NETWORK,automaticVoltageFloor,filterNetworkFeatures,networkVoltageKey,networkVoltageLevels,visibleNetworkVoltages} from './networkFilter';
 import {ErrorState,Loading} from './ui';
 import TermHelp from './TermHelp';
 import {unitTerm} from './glossary';
@@ -25,16 +26,22 @@ export default function Explorer({config,overview,settings,setSettings,province,
   const network=settings.layer==='network';
   const threshold=settings.networkFilter.mode==='auto' ? automaticVoltageFloor(zoom) : 0;
   const levels=useMemo(()=>data && network ? networkVoltageLevels(data.features,data.summary) : [],[data,network]);
-  const voltages=useMemo(()=>levels.map(level=>level.voltage),[levels]);
-  const visibleVoltages=useMemo(()=>visibleNetworkVoltages(voltages,settings.networkFilter,threshold),[voltages,settings.networkFilter,threshold]);
+  const voltages=useMemo(()=>levels.map(level=>level.key),[levels]);
+  const visibleVoltages=useMemo(()=>visibleNetworkVoltages(levels,settings.networkFilter,threshold),[levels,settings.networkFilter,threshold]);
   const filtered=useMemo(()=>{
     if(!data)return[];
-    if(network)return filterNetworkFeatures(data.features,visibleVoltages);
+    if(network){
+      // A virtual AC hub may have only converters, with no AC branch in the legend.
+      const all=voltages.length>0 && voltages.every(key=>visibleVoltages.has(key));
+      const busFloor=settings.networkFilter.mode==='auto'?threshold:all?0:undefined;
+      return filterNetworkFeatures(data.features,visibleVoltages,busFloor);
+    }
     if(settings.category)return data.features.filter(f=>Number(f.properties.breakdown?.[settings.category])>0).map(f=>({...f,properties:{...f.properties,__value:f.properties.breakdown[settings.category],breakdown:{[settings.category]:f.properties.breakdown[settings.category]}}}));
     return data.features;
-  },[data,network,settings.category,visibleVoltages]);
-  const rendered=useMemo(()=>assetDisplayFeatures(filtered,settings,zoom),[filtered,settings.stage,settings.layer,zoom<4,zoom<6]);
-  const aggregated=rendered!==filtered;
+  },[data,network,settings.category,visibleVoltages,voltages,threshold,settings.networkFilter.mode]);
+  const buses=useMemo(()=>network?layoutBuses(filtered):undefined,[network,filtered]);
+  const rendered=useMemo(()=>buses?.features??assetDisplayFeatures(filtered,settings,zoom),[buses,filtered,settings.stage,settings.layer,zoom<4,zoom<6]);
+  const aggregated=!network&&rendered!==filtered;
   const visibleCount=useMemo(()=>uniqueFeatures(filtered).length,[filtered]);
   const results=useMemo(()=>{
     if(!deferred.trim())return[];const query=deferred.toLowerCase().trim();const regions=overview.provinces.filter(p=>p.name.toLowerCase().includes(query)||p.id.toLowerCase().includes(query)).slice(0,5).map(p=>({id:p.id,name:p.name,bounds:p.bounds,feature:undefined as GeoFeature|undefined}));
@@ -44,7 +51,7 @@ export default function Explorer({config,overview,settings,setSettings,province,
     setFocus({bounds:result.bounds,key:result.id+Date.now()});
     const feature=result.feature;
     if(feature && network) {
-      const voltage=Number(feature.properties.voltage_kv);
+      const voltage=networkVoltageKey(feature);
       if(!visibleVoltages.has(voltage)) selectNetwork({mode:'manual',voltages:[...visibleVoltages,voltage]});
     } else if(feature && settings.category) {
       update({category:''});
@@ -82,7 +89,7 @@ export default function Explorer({config,overview,settings,setSettings,province,
         {error&&<div className="map-loading"><ErrorState message={error} retry={retry}/></div>}
         {!loading&&!error&&!rendered.length&&<div className="map-empty"><strong>当前筛选没有数据</strong><button className="button" onClick={resetFilters}>{network?'恢复自动分级':'清除筛选'}</button></div>}
         {data&&<div className={`map-legend ${legendOpen?'expanded':'collapsed'}`}><button className="legend-heading" aria-expanded={legendOpen} aria-controls="map-legend-content" onClick={()=>setLegendOpen(!legendOpen)}><Layers size={15}/><strong>{network?'电压等级':settings.layer==='resource'?labels[settings.resource]:layerNames[settings.layer]}</strong><ChevronDown size={15} style={{transform:legendOpen?'rotate(180deg)':undefined}}/></button><div id="map-legend-content" hidden={!legendOpen}>
-          {network ? <NetworkLegend levels={levels} voltages={voltages} filter={settings.networkFilter} visible={visibleVoltages} minimum={threshold} onChange={selectNetwork}/>
+          {network ? <NetworkLegend kinds={buses?.kinds??[]} levels={levels} voltages={voltages} filter={settings.networkFilter} visible={visibleVoltages} minimum={threshold} onChange={selectNetwork}/>
           : categories.length ? <>
             <div className="legend-actions-row"><button type="button" className="legend-all" aria-pressed={!settings.category} onClick={()=>update({category:''})}>全选</button></div>
             <div className="legend-categories energy-categories">
@@ -108,7 +115,7 @@ export default function Explorer({config,overview,settings,setSettings,province,
         {selected.properties.__count&&<p className="muted">包含 {format(selected.properties.__count)} 个位置；放大地图可查看明细。</p>}
         <dl className="detail-meta"><div><dt>数据层</dt><dd>{stages[settings.stage]}<TermHelp term={settings.stage}/></dd></div><div><dt>年份</dt><dd>{overview.year}</dd></div>
           {isStandardGeneration(settings) && selected.geometry.type==='Point' && <div><dt>经度 / 纬度</dt><dd>{selected.geometry.coordinates.slice(0,2).map(value=>`${format(value,6)}°`).join(' / ')}</dd></div>}
-          {network&&<><div><dt>对象类型</dt><dd>{selected.properties.feature_kind==='bus'?'母线':'支路'}<TermHelp term={selected.properties.feature_kind==='bus'?'bus':'branch'}/></dd></div><div><dt>电流类型</dt><dd>{selected.properties.current_type||'未提供'}</dd></div></>}</dl>
+          {network&&<><div><dt>对象类型</dt><dd>{selected.properties.feature_kind==='bus'?busStyles[busKind(selected)].label:'支路'}<TermHelp term={selected.properties.feature_kind==='bus'?'bus':'branch'}/></dd></div><div><dt>电流类型</dt><dd>{selected.properties.current_type||'未提供'}</dd></div></>}</dl>
         {selected.properties.breakdown&&<><h3>容量构成</h3>{Object.entries(selected.properties.breakdown).sort((a,b)=>Number(b[1])-Number(a[1])).map(([name,value])=><div className="detail-row" key={name}><span>{labels[name]||name}</span><strong>{format(Number(value),2)} <small>MW</small></strong></div>)}</>}
         <div className="note"><Info size={15}/><p>{settings.layer==='population'?'这里展示实际人数；地图的颜色与高度采用对数刻度，便于观察数量级差异。':settings.layer==='load'?'该图层展示全年用电量，单位 TWh。运行模拟中的逐小时负荷使用 MW。':'数据来自已导入的数据包。对象 ID 保留原始来源标识。'}</p></div>
       </aside>}

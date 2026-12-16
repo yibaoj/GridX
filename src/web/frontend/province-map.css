@@ -64,13 +64,16 @@ input{caret-color:var(--accent)}
 .legend-all,.voltage-actions button{border:1px solid var(--border);border-radius:5px;background:white;padding:3px 8px;min-height:28px;color:var(--muted);font-size:12px}
 .legend-all:hover,.voltage-actions button:hover,.voltage-name:hover{background:#f3f6f4}
 .legend-all[aria-pressed="true"],.voltage-actions button[aria-pressed="true"],.voltage-name[aria-pressed="true"]{color:#1d5946;border-color:#88a697;background:var(--accent-soft)}
-.voltage-row{display:grid;grid-template-columns:minmax(0,1fr) 27px;align-items:center;min-width:0}
-.voltage-name{display:flex;align-items:center;gap:5px;white-space:nowrap;padding:3px 4px;min-height:30px;border:1px solid transparent;border-radius:5px;text-align:left;font-size:12px}
+.voltage-row{display:grid;grid-template-columns:minmax(0,1fr) 24px;column-gap:3px;align-items:center;min-width:0}
+.voltage-name{display:flex;align-items:center;gap:4px;min-width:0;padding:3px 2px;min-height:30px;border:1px solid transparent;border-radius:5px;text-align:left;font-size:12px}
+.voltage-name span{min-width:0;white-space:normal;overflow-wrap:anywhere}
 .voltage-swatch{display:block;width:16px;height:3px;border-radius:3px;flex:none}
 .voltage-check{display:grid;place-items:center;min-height:30px;cursor:pointer}
 .voltage-check input{margin:0}
 .more-voltages{margin-top:6px;font-size:12px}
 .more-voltages summary{cursor:pointer;min-height:30px;padding-block:6px;color:var(--muted)}
+.bus-legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:6px;margin:8px 0 10px;font-size:12px}
+.bus-legend span{display:flex;align-items:center;gap:6px}
 .voltage-status{margin-top:7px}
 .resource-picker{flex:none}
 .resource-picker select{font-size:13px;max-width:100%}

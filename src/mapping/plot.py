@@ -16,7 +16,6 @@ import xarray as xr
 
 from ..standard.plot import (
     BOUNDARY_COLOR,
-    CATEGORY_COLORS,
     CELL_COLOR,
     DEFAULT_MAP_CRS,
     PlotResult,
@@ -34,7 +33,9 @@ from ..standard.plot import (
     network_capacity_handles,
 )
 from ..standard import StandardNetwork
+from ..visualization.energy import energy_style
 from ..visualization.labels import class_label, text
+from ..visualization.network import bus_offsets, draw_buses, draw_network_equipment
 from .model import MappedNetwork
 
 
@@ -198,11 +199,7 @@ def asset_pie_map(
         data, cells, capacity_column
     )
     pies = pies.to_crs(map_crs)
-    fallback = plt.colormaps["tab10"](np.linspace(0, 1, len(classes)))
-    colors = {
-        item: CATEGORY_COLORS.get(item, fallback[index])
-        for index, item in enumerate(classes)
-    }
+    colors = {item: energy_style(item).color for item in classes}
 
     figure, axes = map_axes(spatial, china_inset=china_inset)
     for axis_index, axis in enumerate(axes):
@@ -353,14 +350,12 @@ def plot_network(
     branches = branches.to_crs(map_crs)
     buses = buses.to_crs(map_crs)
     buses["geometry"] = buses.geometry.representative_point()
+    offsets = bus_offsets(buses)
+    equipment_handles = draw_network_equipment(
+        axes, buses, offsets, transformer=data.transformer, converter=data.converter, language=language,
+    )
     branches["_line_width"], _ = network_capacity_widths(
         branches, parameters=parameters, resolved=resolved,
-    )
-    bus_styles = (
-        {"equivalent_ac": ("#d1495b", 15, "o"),
-         "equivalent_dc": ("#596267", 22, "D")}
-        if "aggregate_unit_uid" in data.bus
-        else {"junction": ("#596267", 0.12, "o"), "station": ("#d1495b", 0.5, "o")}
     )
     for index, axis in enumerate(axes):
         draw_background(axis, spatial, map_crs=map_crs, zorder=0)
@@ -370,13 +365,7 @@ def plot_network(
                 linestyle="--" if str(style).endswith(" DC") else "-",
                 alpha=0.72, zorder=3,
             )
-        for node_type, (color, size, marker) in bus_styles.items():
-            layer = buses.loc[buses["_node_type"].eq(node_type)]
-            if not layer.empty:
-                layer.plot(
-                    ax=axis, color=color, markersize=size, marker=marker,
-                    alpha=0.75, zorder=7 if node_type.startswith("equivalent_") else 5,
-                )
+        bus_handles = draw_buses(axis, buses, offsets, language)
         draw_boundaries(axis, spatial, map_crs=map_crs, zorder=6)
         if index == 0:
             axis.legend(
@@ -388,10 +377,8 @@ def plot_network(
                     )
                     for style in sorted(style_colors, key=network_style_sort_key)
                 ],
-                    *network_capacity_handles(branches["_line_width"], language),
-                    *[Line2D([0], [0], marker=marker, linestyle="none",
-                              color=color, markersize=5, label=text(node_type, language))
-                      for node_type, (color, _, marker) in bus_styles.items()],
+                    *equipment_handles, *network_capacity_handles(branches["_line_width"], language),
+                    *bus_handles,
                 ],
                 loc="lower left",
                 bbox_to_anchor=(0.095, 0.07),

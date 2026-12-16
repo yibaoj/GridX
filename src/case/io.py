@@ -131,7 +131,9 @@ def _write_network(network: CaseNetwork, directory: Path) -> None:
 def _read_network(directory: Path) -> CaseNetwork:
     components = {
         name: CaseComponent(
-            gpd.read_parquet(directory / f"{name}.parquet"),
+            gpd.read_parquet(
+                directory / f"{name}.parquet", to_pandas_kwargs={"types_mapper": pd.ArrowDtype}
+            ),
             pd.read_parquet(directory / f"{name}_parameter.parquet"),
             pd.read_parquet(directory / f"{name}_membership.parquet"),
         )

@@ -1,3 +1,5 @@
+import {busKind,busStyles} from './networkBus';
+import {branchColor} from './networkFilter';
 import type {GeoFeature,MapSettings,Summary} from './types';
 import {isStandardGeneration} from './geometry';
 export const rgb=(hex:string):[number,number,number,number]=>{const v=hex.replace('#','');return[parseInt(v.slice(0,2),16)||0,parseInt(v.slice(2,4),16)||0,parseInt(v.slice(4,6),16)||0,225];};
@@ -28,7 +30,10 @@ export function pointRadius(f:GeoFeature,settings:MapSettings,max:number,zoom:nu
 }
 export function featureColor(f:GeoFeature,settings:MapSettings,summary:Summary,max:number):[number,number,number,number]{
   const p=f.properties;
-  if(settings.layer==='network')return rgb(summary.branch_legend?.find(c=>c.label===p.style)?.color||(p.node_type==='station'?'#bf5163':'#708880'));
+  if(settings.layer==='network'){
+    if(p.feature_kind==='bus'||f.geometry.type==='Point')return rgb(busStyles[busKind(f)].color);
+    return rgb(branchColor(f,summary));
+  }
   if(settings.layer==='generator'||settings.layer==='storage'){
     const id=energyId(f,settings);
     const color=rgb(energyStyle(id,summary.categories?.find(c=>c.id===id)?.color).stroke);color[3]=255;return color;

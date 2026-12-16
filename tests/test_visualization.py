@@ -89,13 +89,81 @@ def test_network_voltage_filter_preserves_inputs_and_handles_empty_result():
     assert lines.empty and nodes.empty and not colors
 
 
+def test_standard_network_plot_draws_selected_admin_boundaries():
+    from types import SimpleNamespace
+
+    from matplotlib.colors import to_hex
+
+    from src.standard.plot import BOUNDARY_COLOR, LOCAL_BOUNDARY_COLOR, OUTER_BOUNDARY_COLOR
+    from src.visualization.api import plot_standard
+
+    spatial = gpd.GeoDataFrame(
+        {"level": ["province", "city"]},
+        geometry=[box(110, 30, 113, 32), box(110, 30, 111, 32)], crs="EPSG:4326",
+    )
+    network = SimpleNamespace(
+        bus=spatial.iloc[:0].assign(uid="", voltage_kv=0.0, subclass=""),
+        branch=spatial.iloc[:0].assign(
+            uid="", voltage_kv=0.0, from_bus_uid="", to_bus_uid=""),
+        transformer=spatial.iloc[:0], converter=spatial.iloc[:0],
+    )
+    boundary_colors = {BOUNDARY_COLOR, LOCAL_BOUNDARY_COLOR, OUTER_BOUNDARY_COLOR}
+    for levels, expected in (
+        (["province", "city"], boundary_colors),
+        (["province"], {BOUNDARY_COLOR, OUTER_BOUNDARY_COLOR}),
+        (["city"], {LOCAL_BOUNDARY_COLOR}),
+        ([], set()),
+    ):
+        figure = plot_standard(network, "network", spatial=spatial, spatial_levels=levels,
+                               map_crs="EPSG:4326", china_inset=False, language="en")
+        try:
+            colors = {to_hex(color) for layer in figure.axes[0].collections
+                      for color in layer.get_edgecolors()}
+            assert colors & boundary_colors == expected
+        finally:
+            plt.close(figure)
+
+
+def test_network_equipment_uses_visible_buses_and_sits_below_branches():
+    from shapely.geometry import LineString, Point
+
+    from src.mapping.plot import plot_network as plot_mapped_network
+    from src.standard.model import StandardNetwork
+    from src.standard.plot import plot_network
+
+    buses = gpd.GeoDataFrame(
+        {"uid": ["a", "b", "c"], "voltage_kv": [500, 800, 220],
+         "subclass": ["station_bus"] * 3},
+        geometry=[Point(110, 30), Point(111, 30), Point(112, 30)], crs="EPSG:4326",
+    )
+    branch = gpd.GeoDataFrame(
+        {"uid": ["ab"], "from_bus_uid": ["a"], "to_bus_uid": ["b"], "voltage_kv": [500]},
+        geometry=[LineString([buses.geometry.iloc[0], buses.geometry.iloc[1]])], crs=buses.crs,
+    )
+    network = StandardNetwork(buses, branch, branch.assign(to_bus_uid="c"), branch)
+    for plotter in (plot_network, plot_mapped_network):
+        for minimum, expected in ((None, {"Transformer", "Converter"}), (500, {"Converter"})):
+            figure = plotter(network, minimum_voltage_kv=minimum,
+                             map_crs="EPSG:4326", china_inset=False, language="en")
+            try:
+                axis = figure.axes[0]
+                labels = {label.get_text() for label in axis.get_legend().get_texts()}
+                assert labels & {"Transformer", "Converter"} == expected
+                assert sum(layer.get_zorder() == 1.5 for layer in axis.collections) == len(expected)
+                assert any(layer.get_zorder() > 1.5 for layer in axis.collections)
+            finally:
+                plt.close(figure)
+
+
 def test_dispatch_storage_colors_and_bilingual_exchange_labels():
-    from src.app.uc.plot import _color, _dispatch_label, _storage_class
-    assert _storage_class('storage:battery') == 'battery_storage'
-    assert _storage_class('pumped_storage:pumped_hydro') == 'pumped_storage'
-    assert _storage_class('storage:unknown') == 'other_storage'
-    for category in ('battery_storage', 'pumped_storage', 'compressed_air_storage'):
-        assert _color(category + ' charge', 0) == _color(category + ' discharge', 3)
+    from src.app.uc.plot import _base_class, _color, _dispatch_label
+    from src.visualization.energy import energy_style
+
+    assert _base_class('battery_storage:flow_battery') == 'battery_storage'
+    assert _base_class('pumped_storage:pumped_hydro') == 'pumped_storage'
+    assert _base_class('gravity_storage:battery') == 'gravity_storage'
+    for category in ('battery_storage', 'pumped_storage', 'compressed_air_storage', 'gravity_storage'):
+        assert _color(category + ' charge') == _color(category + ' discharge', 3) == energy_style(category).color
     assert _dispatch_label('imports', 'zh') == '外来电'
     assert _dispatch_label('imports', 'en') == 'Imports'
     assert _dispatch_label('load_shedding', 'zh') == '失负荷'
@@ -209,3 +277,77 @@ def test_network_capacity_width_uses_same_scale_for_each_scope():
     assert standard.tolist() == case.tolist()
     assert standard.iloc[0] == standard.iloc[1] > standard.iloc[2] == 0.3
     assert network_capacity_widths(branches.iloc[:1], resolved=parameters)[0].iloc[0] == standard.iloc[0]
+
+
+def test_colocated_bus_symbols_are_separated_in_display_space_only():
+    from shapely.geometry import Point
+    from src.visualization.network import bus_offsets, bus_types, draw_buses
+
+    buses = gpd.GeoDataFrame(
+        {"uid": ["d1", "d2", "uhv:bus:hub:540000:ac:500", "ac"],
+         "subclass": ["station_bus"] * 4, "current_type": ["DC", "DC", "AC", "AC"]},
+        geometry=[Point(97, 31)] * 3 + [Point(94, 30)], crs=4326,
+    )
+    original = buses.geometry.copy()
+    buses["_node_type"] = bus_types(buses)
+    assert buses["_node_type"].tolist() == ["station_dc", "station_dc", "virtual_ac", "station_ac"]
+    offsets = bus_offsets(buses)
+    assert offsets == bus_offsets(buses.iloc[::-1])
+    assert len(set(offsets.values())) == 3 and "ac" not in offsets
+    assert not bus_offsets(buses.iloc[:1])
+    fig, axis = plt.subplots()
+    try:
+        draw_buses(axis, buses, offsets, "en")
+        fig.canvas.draw()
+        positions = [tuple(layer.get_offset_transform().transform((97, 31)))
+                     for layer in axis.collections if layer.get_offsets()[0, 0] == 97]
+        assert len(set(positions)) == 3
+        assert original.equals(buses.geometry)
+    finally:
+        plt.close(fig)
+
+
+def test_dispatch_options_follow_unregistered_classes_and_selected_scope():
+    from types import SimpleNamespace
+
+    import pandas as pd
+    import pytest
+    import xarray as xr
+    from matplotlib.colors import to_hex, to_rgb
+
+    from src.app.uc.model import UnitCommitmentResult
+    from src.visualization.energy import energy_style
+
+    time = pd.date_range("2025-01-01", periods=2, freq="h")
+    buses = pd.DataFrame({"uid": ["a", "b"], "admin_uid": ["A", "B"]})
+    case = SimpleNamespace(network=SimpleNamespace(bus=SimpleNamespace(data=buses)))
+    data = xr.Dataset(
+        {
+            "generator_p_mw": (("time", "generator_uid"), [[5], [3]]),
+            "storage_p_mw": (("time", "storage_uid"), [[-1, 0], [1, 0]]),
+            "load_p_set_mw": (("time", "load_uid"), [[4], [4]]),
+        },
+        coords={
+            "time": time, "generator_uid": ["g"], "storage_uid": ["s1", "s2"], "load_uid": ["l"],
+            "generator_bus": ("generator_uid", ["a"]), "load_bus": ("load_uid", ["a"]),
+            "storage_bus": ("storage_uid", ["a", "b"]),
+            "generator_carrier": ("generator_uid", ["hydrogen:fuel_cell"]),
+            "storage_carrier": ("storage_uid", ["gravity_storage:tower", "battery_storage:flow_battery"]),
+        },
+    )
+    result = UnitCommitmentResult(case, None, data, "ok", "optimal", time, pd.Series())
+    options = result.plot_options(admin_uids="A")
+    assert options["generation"] == ["hydrogen"]
+    assert options["storage"] == ["gravity_storage"]
+    assert result.plot_options(end=time[0])["storage_directions"] == ["gravity_storage charge"]
+    with pytest.raises(ValueError, match="Unknown dispatch highlight"):
+        result.plot(admin_uids="A", highlight="battery_storage")
+    figure = result.plot(highlight=options["storage"], admin_uids="A", language="en")
+    try:
+        legend = figure.axes[0].get_legend()
+        colors = {p.get_label(): to_hex(p.get_facecolor()) for p in legend.get_patches()}
+        assert colors["Gravity Storage charging"] == colors["Gravity Storage discharge"]
+        assert colors["Gravity Storage charging"] == energy_style("gravity_storage").color
+        assert len(set(to_rgb(colors["Hydrogen"]))) == 1
+    finally:
+        plt.close(figure)

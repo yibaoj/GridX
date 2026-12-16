@@ -18,8 +18,9 @@ import xarray as xr
 
 from .geometry import polygonal_geometry
 from .model import StandardNetwork
+from ..visualization.energy import energy_style
 from ..visualization.labels import class_label, text
-from ..visualization.network import filter_network_voltage
+from ..visualization.network import bus_offsets, draw_buses, draw_network_equipment, filter_network_voltage, bus_types
 
 
 PlotResult = Figure | dict[str, Figure]
@@ -38,38 +39,6 @@ OUTER_BOUNDARY_COLOR = "#737c77"
 MARINE_BOUNDARY_COLOR = "#b5c2c6"
 CELL_COLOR = "#c7ccce"
 CONTINUOUS_CMAP = "viridis"
-CATEGORY_COLORS = {
-    "bioenergy": "#59a14f",
-    "coal": "#4d5356",
-    "gas": "#f28e2b",
-    "geothermal": "#9c6ade",
-    "nuclear": "#d1495b",
-    "hydropower": "#4e79a7",
-    "solar": "#edc948",
-    "wind": "#2a9d8f",
-    "other": "#9c755f",
-    "pumped_storage": "#4e79a7",
-    "battery_storage": "#e07a5f",
-    "compressed_air_storage": "#76b7b2",
-    "thermal_storage": "#edc948",
-    "capacitor_storage": "#9c6ade",
-}
-CATEGORY_MARKERS = {
-    "bioenergy": "P",
-    "coal": "s",
-    "gas": "D",
-    "geothermal": "h",
-    "nuclear": "*",
-    "hydropower": "v",
-    "solar": "^",
-    "wind": "X",
-    "other": "o",
-    "pumped_storage": "v",
-    "battery_storage": "s",
-    "compressed_air_storage": "D",
-    "thermal_storage": "^",
-    "capacitor_storage": "P",
-}
 NETWORK_VOLTAGE_COLORS = {
     110.0: "#56b4c6",
     220.0: "#4e79a7",
@@ -510,13 +479,9 @@ def prepare_network_plot(
         style: voltage_colors.get(float(group["_voltage_kv"].iloc[0]), "#7d8581")
         for style, group in branches.groupby("_style", observed=True)
     }
-    if "aggregate_unit_uid" in buses:
-        buses["_node_type"] = "equivalent_" + buses["current_type"].str.lower()
-    else:
+    if "aggregate_unit_uid" not in buses:
         buses = buses.loc[buses["subclass"].isin(["junction_bus", "station_bus"])].copy()
-        buses["_node_type"] = buses["subclass"].map({
-            "junction_bus": "junction", "station_bus": "station",
-        })
+    buses["_node_type"] = bus_types(buses)
     return branches, buses, style_colors
 
 
@@ -818,12 +783,13 @@ def plot_network(
     branches = branches.to_crs(map_crs)
     buses = buses.to_crs(map_crs)
     buses["geometry"] = buses.geometry.representative_point()
-    bus_styles = {
-        "junction": ("#596267", 0.12, 3),
-        "station": ("#d1495b", 0.5, 5),
-    }
+    offsets = bus_offsets(buses)
+    equipment_handles = draw_network_equipment(
+        axes, buses, offsets, transformer=data.transformer, converter=data.converter, language=language,
+    )
     for index, axis in enumerate(axes):
         draw_background(axis, spatial, map_crs=map_crs, zorder=0)
+        draw_boundaries(axis, spatial, map_crs=map_crs, zorder=1)
         for style, layer in branches.groupby("_style", observed=True):
             layer.plot(
                 ax=axis,
@@ -831,13 +797,7 @@ def plot_network(
                 linestyle="--" if str(style).endswith(" DC") else "-",
                 alpha=0.7, zorder=2,
             )
-        for node_type, (color, size, order) in bus_styles.items():
-            layer = buses.loc[buses["_node_type"].eq(node_type)]
-            if not layer.empty:
-                layer.plot(
-                    ax=axis, color=color, markersize=size, marker="o",
-                    alpha=0.62, zorder=order,
-                )
+        bus_handles = draw_buses(axis, buses, offsets, language)
         if index == 0:
             branch_handles = [
                 Line2D(
@@ -848,13 +808,9 @@ def plot_network(
                 for style in sorted(style_colors, key=network_style_sort_key)
             ]
             axis.legend(
-                handles=[*branch_handles, *network_capacity_handles(branches["_line_width"], language),
-                    Line2D([0], [0], marker="o", linestyle="none",
-                           color="#596267", markersize=4,
-                           label=text("junction", language)),
-                    Line2D([0], [0], marker="o", linestyle="none",
-                           color="#d1495b", markersize=5,
-                           label=text("station", language)),
+                handles=[*branch_handles, *equipment_handles,
+                    *network_capacity_handles(branches["_line_width"], language),
+                    *bus_handles,
                 ],
                 loc="lower left",
                 bbox_to_anchor=(0.095, 0.015),
@@ -901,11 +857,11 @@ def asset_point_map(
     frame, reference, classes = prepare_asset_points(data, capacity_column)
     frame = frame.to_crs(map_crs)
     figure, axes = map_axes(spatial, china_inset=china_inset)
-    fallback = plt.colormaps["tab10"](np.linspace(0, 1, len(classes)))
+    styles = {item: energy_style(item) for item in classes}
     handles = []
-    for class_index, item in enumerate(classes):
-        color = CATEGORY_COLORS.get(item, fallback[class_index])
-        marker = CATEGORY_MARKERS.get(item, "o")
+    for item in classes:
+        color = styles[item].color
+        marker = styles[item].marker
         handles.append(Line2D(
             [0], [0], marker=marker, linestyle="none", markerfacecolor=color,
             markeredgecolor="white", markersize=7,
@@ -914,8 +870,8 @@ def asset_point_map(
     for axis_index, axis in enumerate(axes):
         draw_background(axis, spatial, map_crs=map_crs, zorder=0)
         for class_index, item in enumerate(classes):
-            color = CATEGORY_COLORS.get(item, fallback[class_index])
-            marker = CATEGORY_MARKERS.get(item, "o")
+            color = styles[item].color
+            marker = styles[item].marker
             layer = frame.loc[frame["_class"].eq(item)].sort_values("_capacity")
             layer.plot(
                 ax=axis,

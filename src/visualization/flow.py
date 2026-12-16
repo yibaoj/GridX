@@ -12,6 +12,8 @@ import pandas as pd
 from shapely.geometry import LineString, Point
 from shapely.ops import linemerge
 
+from .network import bus_offsets, bus_types, draw_buses
+
 INTERFACE_COLOR = '#9b32b2'
 FLOW_LINE_STYLES = {'dc': '--', 'ac': '-', 'interface': '-.'}
 IDLE_COLOR = '#b8bfbd'
@@ -19,11 +21,6 @@ PARTICLE_COLOR = '#aeb6b9'
 PARTICLE_SIZE = 7
 FLOW_LINE_WIDTH = .85
 EQUIPMENT_MARKERS = {'converter': ('^', 4), 'transformer': ('P', -4)}
-BUS_STYLES = (
-    ('junction_bus', 'o', 12),
-    ('station_bus', 's', 18),
-    ('external_bus', 'D', 14),
-)
 
 
 def interface_geometry(buses, interfaces, minimum_voltage_kv=None):
@@ -95,6 +92,8 @@ def plot_flow_map(buses, flows, *, spatial, snapshot, map_crs, china_inset,
         active_flows.set_index(endpoint).loading_pu
         for endpoint in ('from_bus_uid', 'to_bus_uid')
     ]).groupby(level=0).max()
+    offsets = bus_offsets(buses)
+    buses['_node_type'] = bus_types(buses)
     bus_colors = bus_loading.map(lambda value: to_hex(cmap(norm(value)))).to_dict()
     buses['_flow_color'] = buses.uid.map(lambda uid: bus_colors.get(uid, IDLE_COLOR))
     motion = []
@@ -137,11 +136,7 @@ def plot_flow_map(buses, flows, *, spatial, snapshot, map_crs, china_inset,
             particles = axis.scatter([], [], s=PARTICLE_SIZE, c=PARTICLE_COLOR,
                                      edgecolors='none', alpha=.85, zorder=7)
             motion.append((particles,routes))
-        for order, (subclass, marker, size) in enumerate(BUS_STYLES, start=9):
-            layer = buses.loc[buses.subclass.eq(subclass)]
-            if len(layer):
-                layer.plot(ax=axis, marker=marker, color=layer['_flow_color'].tolist(),
-                           markersize=size, edgecolor='#596267', linewidth=.45, zorder=order)
+        bus_handles = draw_buses(axis, buses, offsets, language, flow=True)
         _expand_extent(axis, flows)
         title = ('电网潮流' if language == 'zh' else 'Network power flow') + f' | {snapshot}'
         finish_map(axis,title if index == 0 else '')
@@ -160,13 +155,6 @@ def plot_flow_map(buses, flows, *, spatial, snapshot, map_crs, china_inset,
                markeredgecolor='#40494d', markersize=5.5, label=label)
         for (marker, _), label in zip(EQUIPMENT_MARKERS.values(),
             ('换流器', '变压器') if zh else ('Converter', 'Transformer'), strict=True)
-    ]
-    bus_handles = [
-        Line2D([], [], marker=marker, color=IDLE_COLOR, linestyle='none',
-               markeredgecolor='#596267', markersize=np.sqrt(size), label=label)
-        for (_, marker, size), label in zip(BUS_STYLES,
-            ('连接母线', '站点母线', '虚拟外部母线') if zh else
-            ('Junction bus', 'Station bus', 'Virtual external bus'), strict=True)
     ]
     if animate:
         equipment_handles.append(Line2D(

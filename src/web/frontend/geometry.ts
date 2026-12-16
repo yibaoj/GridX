@@ -16,7 +16,10 @@ export function prepare(payload:Payload,layer:LayerId):Prepared{
     if(!Number.isFinite(value)||!Number.isFinite(colorValue))return;
     max=Math.max(max,colorValue);min=Math.min(min,colorValue);
     // Keep source identity when GeometryCollections split; quantities are counted once.
-    const allParts=partsOf(source.geometry);
+    // Older network exports keep the station footprint or busbar geometry.
+    const allParts:Geometry[]=layer==='network' && p.feature_kind==='bus' && source.geometry.type!=='Point'
+      ? [{type:'Point',coordinates:positionOf(source.geometry)}]
+      : partsOf(source.geometry);
     // Area layers can contain zero-area boundary remnants from geometry repair.
     // Render the area once; do not turn those remnants into duplicate quantity markers.
     const hasArea=allParts.some(g=>g.type==='Polygon'||g.type==='MultiPolygon');

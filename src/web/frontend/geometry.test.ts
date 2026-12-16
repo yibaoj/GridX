@@ -1,3 +1,4 @@
+import {busKind,busOffset,layoutBuses} from './networkBus';
 import {describe,it,expect} from 'vitest';
 import {prepare,aggregatePoints,assetDisplayFeatures,uniqueFeatures,boundsOf} from './geometry';
 import type {Payload} from './types';
@@ -21,4 +22,18 @@ describe('source-preserving geographic adapters',()=>{
   it('keeps population raw numbers separate from logarithmic color values',()=>{const result=prepare(payload([{type:'Feature',properties:{uid:'pop:1',value:3,raw_value:999},geometry:{type:'Point',coordinates:[100,30]}}]),'population');expect(result.features[0].properties.__value).toBe(999);expect(result.max).toBe(3);});
   it('rejects invalid metric values without turning them into a valid zero',()=>{const result=prepare(payload([{type:'Feature',properties:{value:NaN},geometry:{type:'Point',coordinates:[100,30]}}]),'resource');expect(result.features).toHaveLength(0);expect(result.sourceCount).toBe(1);});
   it('calculates bounds through nested mixed geometry',()=>expect(boundsOf({type:'GeometryCollection',geometries:[{type:'Point',coordinates:[73,20]},{type:'LineString',coordinates:[[90,10],[135,54]]}]})).toEqual([73,10,135,54]));
+});
+
+it('separates coincident station markers only in the visible network',()=>{
+  const source=payload(['ac','dc','uhv:bus:hub:540000:ac:500'].map(uid=>({
+    type:'Feature',properties:{uid,feature_kind:'bus',node_type:'station',current_type:uid==='dc'?'DC':'AC'},
+    geometry:{type:'LineString',coordinates:[[100,30],[102,32]]},
+  })));
+  const {features}=prepare(source,'network');
+  const layout=layoutBuses(features);
+  expect(layout.features.map(busKind)).toEqual(['station_ac','station_dc','virtual_ac']);
+  expect(new Set(layout.features.map(f=>busOffset(f).join(','))).size).toBe(3);
+  expect(layoutBuses(features.slice(0,1)).features.map(busOffset)).toEqual([[0,0]]);
+  expect(features.every(f=>f.properties.__busOffset===undefined)).toBe(true);
+  expect(source.geojson.features[0].geometry.type).toBe('LineString');
 });

@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from .energy import energy_style
+
 
 TEXT = {
     "class": {"zh": "类别", "en": "Class"},
     "total_capacity": {"zh": "总容量", "en": "Total capacity"},
     "junction": {"zh": "线路连接点", "en": "Junction"},
+    "station_ac": {"zh": "交流站点母线", "en": "AC station bus"},
+    "station_dc": {"zh": "直流站点母线", "en": "DC station bus"},
+    "virtual_ac": {"zh": "虚拟交流母线", "en": "Virtual AC bus"},
+    "external_bus": {"zh": "虚拟外部母线", "en": "Virtual external bus"},
     "station": {"zh": "变电站", "en": "Station"},
     "standard_spatial": {
         "zh": "标准空间单元（{count:,}）",
@@ -116,26 +122,9 @@ TEXT = {
 
 CLASS_LABELS = {
     "zh": {
-        "bioenergy": "生物质",
-        "coal": "煤电",
-        "gas": "天然气",
-        "geothermal": "地热",
-        "nuclear": "核电",
-        "hydropower": "水电",
-        "solar": "光伏",
-        "wind": "风电",
-        "other": "其他",
-        "other_storage": "其他储能",
-        "imports": "外来电",
-        "load_shedding": "失负荷",
         "battery": "电化学",
-        "battery_storage": "电化学",
         "pumped_hydro": "抽水蓄能",
-        "pumped_storage": "抽水蓄能",
-        "thermal_storage": "热储能",
         "compressed_air": "压缩空气",
-        "compressed_air_storage": "压缩空气",
-        "capacitor_storage": "超级电容",
         "onshore": "陆上风电",
         "offshore_fixed": "海上风电",
         "offshore_floating": "海上风电",
@@ -145,26 +134,9 @@ CLASS_LABELS = {
         "electric_load": "电力负荷",
     },
     "en": {
-        "bioenergy": "Bioenergy",
-        "coal": "Coal",
-        "gas": "Natural gas",
-        "geothermal": "Geothermal",
-        "nuclear": "Nuclear",
-        "hydropower": "Hydropower",
-        "solar": "Solar",
-        "wind": "Wind",
-        "other": "Other",
-        "other_storage": "Other storage",
-        "imports": "Imports",
-        "load_shedding": "Load shedding",
         "battery": "Battery storage",
-        "battery_storage": "Battery storage",
         "pumped_hydro": "Pumped storage",
-        "pumped_storage": "Pumped storage",
-        "thermal_storage": "Thermal storage",
         "compressed_air": "Compressed-air storage",
-        "compressed_air_storage": "Compressed-air storage",
-        "capacitor_storage": "Supercapacitor storage",
         "onshore": "Onshore wind",
         "offshore_fixed": "Offshore wind",
         "offshore_floating": "Floating offshore wind",
@@ -190,7 +162,7 @@ def class_label(value: object, language: str) -> str:
     """Return a translated class label with a readable fallback."""
 
     key = str(value)
-    fallback = key.replace("_", " ")
-    if language == "en":
-        fallback = fallback.title()
-    return CLASS_LABELS[language].get(key, fallback)
+    if key in CLASS_LABELS[language]:
+        return CLASS_LABELS[language][key]
+    style = energy_style(key)
+    return style.en if language == "en" else style.zh

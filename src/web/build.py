@@ -25,7 +25,6 @@ from ..mapping import SpatiotemporalMappingManager
 from ..mapping.plot import prepare_asset_pies
 from ..standard import StandardNetwork, StandardDataManager
 from ..standard.plot import (
-    CATEGORY_COLORS,
     capacity_legend_values,
     prepare_asset_points,
     prepare_network_plot,
@@ -33,6 +32,7 @@ from ..standard.plot import (
     prepare_timeseries_plot,
     network_style_sort_key,
 )
+from ..visualization.energy import energy_style
 from ..visualization.labels import class_label
 from .contract import SCHEMA_VERSION, validate_payload
 
@@ -297,6 +297,11 @@ class WebDataBuilder:
             feature_kind="branch",
         )
         buses = buses.to_crs(4326).assign(feature_kind="bus")
+        buses.geometry = buses.geometry.representative_point()
+        # Keep the exported station category stable for existing Web clients.
+        buses["_node_type"] = buses["_node_type"].replace({
+            "station_ac": "station", "station_dc": "station", "virtual_ac": "station",
+        })
         features = _geojson(branches, (
             "uid", "feature_kind", "_style", "_voltage_kv", "_current_type",
             "source_id", "source_uid",
@@ -369,7 +374,7 @@ class WebDataBuilder:
 def _category_metadata(classes: list[str]) -> list[dict[str, str]]:
     return [{
         "id": str(item), "label": class_label(item, "zh"),
-        "color": _color_hex(CATEGORY_COLORS.get(str(item), "#909691")),
+        "color": energy_style(item).color,
     } for item in dict.fromkeys(classes)]
 
 

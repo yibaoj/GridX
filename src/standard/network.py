@@ -31,7 +31,7 @@ from .network_model import (
 )
 from .model import StandardNetwork
 from .time import network_validity
-from .network_overlay import append_network_sources
+from .network_overlay import append_network_sources, read_electrical_csv
 from .schema import (
     _finalize_frame,
     _numeric,
@@ -55,6 +55,22 @@ class _NetworkStandardizer(_Standardizer):
 
     def build(self) -> StandardNetwork:
         source_id = self.config["source_ids"][0]
+        adapter = self.options.get("source_adapter", "osm_pbf")
+        if adapter == "osm_pbf":
+            network = self._build_osm(source_id)
+        elif adapter == "uhv_csv":
+            if len(self.config["source_ids"]) != 1:
+                raise ValueError("The UHV CSV adapter requires exactly one network source.")
+            network = read_electrical_csv(self.source(source_id), source_id)
+        else:
+            raise ValueError(f"Unknown network source adapter: {adapter!r}")
+        for component in ("bus", "branch", "transformer", "converter"):
+            _write_geodataframe(
+                getattr(network, component), self.output() / f"{component}.parquet"
+            )
+        return network
+
+    def _build_osm(self, source_id) -> StandardNetwork:
         pbf_path = self.source(source_id)
         feature_output_prefix = (
             self.manager.project_root / self.options["feature_output_prefix"]
@@ -106,10 +122,6 @@ class _NetworkStandardizer(_Standardizer):
         network = build_electrical_network(nodes, branches)
         if len(self.config["source_ids"]) > 1:
             network = append_network_sources(self, network)
-        for component in ("bus", "branch", "transformer", "converter"):
-            _write_geodataframe(
-                getattr(network, component), self.output() / f"{component}.parquet"
-            )
         return network
 
     def _prepare_reference_cache(self, pbf_path: Path, cache_path: Path) -> None:

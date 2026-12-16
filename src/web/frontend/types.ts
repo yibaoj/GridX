@@ -13,6 +13,6 @@ export interface Bootstrap {site:{title:string;title_zh:string};map:{tile_url:st
 export interface Application {time:string[];series:{id:string;kind:string;values:number[]}[];categories:Category[];summary:Summary}
 export interface RegionalIndicators {installed_capacity_mw:number;new_energy_capacity_mw:number;annual_energy_twh:number;peak_load_mw:number|null;peak_timestamp?:string|null;uhv_branch_count:number;uhv_source_count?:number|null;uhv_unidentified_branch_count?:number}
 export interface RegionalOverview {year:number;national:RegionalIndicators;provinces:Record<string,RegionalIndicators&{id:string;name:string;generator_locations:number}>;simulation:{installed_capacity_mw:number;maximum_load_mw:number;peak_timestamp:string;start:string;end:string;minimum_voltage_kv:number};coverage:{unassigned_locations:number;unassigned_capacity_mw:number;ambiguous_locations:number};definitions:Record<string,string>}
-export type NetworkFilter = {mode:'auto'} | {mode:'manual';voltages:number[]};
+export type NetworkFilter = {mode:'auto'} | {mode:'manual';voltages:string[]};
 export interface MapSettings {stage:Stage;layer:LayerId;resource:string;category:string;networkFilter:NetworkFilter;threeD:boolean;height:number;basemap:boolean}
 export interface Prepared {features:GeoFeature[];summary:Summary;sourceCount:number;max:number;min:number;elapsed:number}

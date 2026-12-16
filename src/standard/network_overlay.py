@@ -1,4 +1,4 @@
-"""Append independently maintained electrical GeoJSON records to an OSM base."""
+"""Read and normalize independently maintained electrical network tables."""
 
 import geopandas as gpd
 import pandas as pd
@@ -10,13 +10,24 @@ from .time import network_validity
 
 
 def append_network_sources(standardizer, network: StandardNetwork) -> StandardNetwork:
-    """Additional source_ids contain class=bus/branch/transformer/converter."""
+    sources = ((source_id, gpd.read_file(standardizer.source(source_id)).to_crs("EPSG:4326"))
+               for source_id in standardizer.config["source_ids"][1:])
+    return normalize_network_sources(sources, network)
 
-    tables = {name: [getattr(network, name)] for name in (
+
+def read_electrical_csv(path, source_id):
+    data = pd.read_csv(path, encoding="utf-8-sig", dtype={"valid_from": "string"})
+    geometry = gpd.GeoSeries.from_wkt(data.pop("geometry_wkt"), crs="EPSG:4326")
+    frame = gpd.GeoDataFrame(data, geometry=geometry)
+    frame["geometry_method"] = "city_center_proxy"
+    return normalize_network_sources([(source_id, frame)])
+
+
+def normalize_network_sources(sources, network=None):
+    tables = {name: [getattr(network, name)] if network is not None else [] for name in (
         "bus", "branch", "transformer", "converter"
     )}
-    for source_id in standardizer.config["source_ids"][1:]:
-        frame = gpd.read_file(standardizer.source(source_id)).to_crs("EPSG:4326")
+    for source_id, frame in sources:
         if "class" not in frame or not frame["class"].isin(tables).all():
             raise ValueError(f"{source_id} must identify each electrical component in class.")
         for name in tables:
@@ -56,7 +67,9 @@ def append_network_sources(standardizer, network: StandardNetwork) -> StandardNe
                     part[column] = pd.NA
             tables[name].append(part)
     result = StandardNetwork(*(
-        _finalize_frame(pd.concat(parts, ignore_index=True), schema_id=f"network.{name}")
+        _finalize_frame((pd.concat(parts, ignore_index=True) if parts else gpd.GeoDataFrame(
+            columns=REQUIRED_COLUMNS[f"network.{name}"], geometry="geometry", crs="EPSG:4326"
+        )), schema_id=f"network.{name}")
         for name, parts in tables.items()
     ))
     _validate_electrical_network(result.bus, result.branch, result.transformer, result.converter)

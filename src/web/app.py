@@ -124,7 +124,10 @@ class WebApplication:
         request.send_header("Content-Type", f"{content_type}; charset=utf-8")
         request.send_header("Content-Length", str(len(body)))
         if target.suffix == ".html":
-            request.send_header("Content-Security-Policy", "connect-src 'self'; object-src 'none'; base-uri 'self'")
+            request.send_header(
+                "Content-Security-Policy",
+                "connect-src 'self' data: https://tile.openstreetmap.org; object-src 'none'; base-uri 'self'",
+            )
         request.end_headers()
         request.wfile.write(body)
 

@@ -3,6 +3,11 @@ data/*
 !data/parameter/
 data/parameter/*
 !data/parameter/model_assumptions.csv
+!data/uhv/
+data/uhv/*
+!data/uhv/README.md
+!data/uhv/china_uhv_inventory.csv
+!data/uhv/china_uhv_network.csv
 outputs/
 references/
 reports/

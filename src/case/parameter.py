@@ -29,6 +29,25 @@ def resolve_parameters(
 ) -> pd.DataFrame:
     """Resolve all applicable names, caching assets with equal selectors."""
 
+    declared = []
+    if dataset_id == "network" and component == "branch":
+        for field, name, unit in (
+            ("rated_capacity_mva", "s_nom_mva_per_circuit", "MVA/circuit"),
+            ("rated_power_mw", "p_nom_mw_per_circuit", "MW/circuit"),
+        ):
+            if field not in assets:
+                continue
+            rating = pd.to_numeric(assets[field], errors="coerce")
+            circuits = pd.to_numeric(assets["circuits"], errors="coerce")
+            valid = np.isfinite(rating) & rating.gt(0) & circuits.gt(0)
+            if valid.any():
+                declared.append(pd.DataFrame({
+                    "uid": assets.loc[valid, "uid"], "component": component,
+                    "name": name, "unit": unit, "value": rating[valid] / circuits[valid],
+                    "source_id": assets.loc[valid, "source_id"],
+                    "match_result": "source_rating",
+                }))
+    source_ratings = pd.concat(declared, ignore_index=True) if declared else pd.DataFrame(columns=PARAMETER_COLUMNS)
     scoped = parameters.loc[
         parameters["applies_to_dataset"].eq(dataset_id)
         & (
@@ -38,7 +57,7 @@ def resolve_parameters(
     ]
     names = sorted(scoped["name"].dropna().unique())
     if assets.empty or not names:
-        return pd.DataFrame(columns=PARAMETER_COLUMNS)
+        return source_ratings.reindex(columns=PARAMETER_COLUMNS)
 
     selector_keys = _selector_keys(scoped)
     location_values = set(scoped["location"].dropna().astype(str))
@@ -79,6 +98,10 @@ def resolve_parameters(
     result = pd.concat(rows, ignore_index=True)
     result = result.rename(columns={"target_uid": "uid"})
     result.insert(1, "component", component)
+    if not source_ratings.empty:
+        keys = pd.MultiIndex.from_frame(source_ratings[["uid", "name"]])
+        overridden = pd.MultiIndex.from_frame(result[["uid", "name"]]).isin(keys)
+        result = pd.concat([source_ratings, result.loc[~overridden]], ignore_index=True)
     return result.reindex(columns=PARAMETER_COLUMNS)
 
 

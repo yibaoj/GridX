@@ -1,3 +1,4 @@
+import {busKind,busOffset,busSize,busStyles} from './networkBus';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import L from 'leaflet';
 import type {FeatureCollection} from 'geojson';
@@ -7,6 +8,28 @@ import {featureColor,pointFillColor,pointRadius} from './mapStyle';
 import {featureId} from './data';
 import 'leaflet/dist/leaflet.css';
 import {DETAIL_BASEMAP} from './basemap';
+function displayPoint(map:L.Map,feature:GeoFeature){
+  const [lng,lat]=feature.properties.__position;
+  const [dx,dy]=busOffset(feature);
+  if(!dx&&!dy)return L.latLng(lat,lng);
+  return map.layerPointToLatLng(map.latLngToLayerPoint([lat,lng]).add([dx,dy]));
+}
+
+function diamond(map:L.Map,feature:GeoFeature){
+  const center=map.latLngToLayerPoint(displayPoint(map,feature));
+  const r=busSize(feature,map.getZoom())/2;
+  return [[0,-r],[r,0],[0,r],[-r,0]].map(([x,y])=>map.layerPointToLatLng(center.add([x,y])));
+}
+
+function busMarker(map:L.Map,feature:GeoFeature){
+  const {shape,color}=busStyles[busKind(feature)];
+  if(shape==='diamond')return L.polygon(diamond(map,feature),{stroke:false,fillColor:color,fillOpacity:1});
+  return L.circleMarker(displayPoint(map,feature),{
+    radius:busSize(feature,map.getZoom())/2,stroke:shape==='ring',color,weight:1.5,
+    fill:shape!=='ring',fillColor:color,fillOpacity:1,
+  });
+}
+
 export default function LeafletMap(props:MapProps&{boundary?:FeatureCollection;detailed?:boolean}){
   const ref=useRef<HTMLDivElement>(null);const map=useRef<L.Map|undefined>(undefined);const callbacks=useRef(props);callbacks.current=props;
   const[tileError,setTileError]=useState(false);
@@ -35,21 +58,31 @@ export default function LeafletMap(props:MapProps&{boundary?:FeatureCollection;d
     const color=(f:GeoFeature)=>cssColor(featureColor(f,props.settings,props.summary,props.max));
     const fill=(f:GeoFeature)=>cssColor(pointFillColor(f,props.settings,props.summary,props.max));
     const radius=(f:GeoFeature)=>pointRadius(f,props.settings,max,instance.getZoom());
-    const group=L.geoJSON(props.features as any,{style:f=>({color:color(f as GeoFeature),weight:network?1:.6,fillOpacity:.7}),pointToLayer:(f,latlng)=>L.circleMarker(latlng,{radius:radius(f as GeoFeature),color:color(f as GeoFeature),fillColor:fill(f as GeoFeature),stroke:!network,weight:assets?1.15:1,fillOpacity:assets?1:.8}),onEachFeature:(f,l)=>l.on('click',()=>callbacks.current.onSelect(f as GeoFeature))}).addTo(instance);
-    const resizePoints=()=>{group.eachLayer(l=>{if(l instanceof L.CircleMarker)l.setRadius(radius((l as any).feature));});};
+    const group=L.geoJSON(props.features as any,{style:f=>network&&f?.geometry.type==='Point'?{}:{color:color(f as GeoFeature),weight:network?1:.6,fillOpacity:.7},pointToLayer:(f,latlng)=>network?busMarker(instance,f):L.circleMarker(latlng,{radius:radius(f as GeoFeature),color:color(f as GeoFeature),fillColor:fill(f as GeoFeature),stroke:!network,weight:assets?1.15:1,fillOpacity:assets?1:.8}),onEachFeature:(f,l)=>l.on('click',()=>callbacks.current.onSelect(f as GeoFeature))}).addTo(instance);
+    const resizePoints=()=>group.eachLayer(layer=>{
+      const feature=(layer as L.Layer & {feature:GeoFeature}).feature;
+      if(network && feature.geometry.type==='Point'){
+        if(layer instanceof L.Polygon)layer.setLatLngs(diamond(instance,feature));
+        if(layer instanceof L.CircleMarker)layer.setLatLng(displayPoint(instance,feature)).setRadius(busSize(feature,instance.getZoom())/2);
+      }else if(layer instanceof L.CircleMarker)layer.setRadius(radius(feature));
+    });
     instance.on('zoomend',resizePoints);return()=>{instance.off('zoomend',resizePoints);group.remove();};
   },[props.features,props.settings,props.summary,props.max,max,assets,network,props.detailed]);
   useEffect(()=>{
     const instance=map.current;
     if(!instance || !props.selected) return;
     const marked=props.features.filter(feature=>featureId(feature)===props.selected);
-    const radius=(feature:GeoFeature)=>pointRadius(feature,props.settings,max,instance.getZoom())+3.5;
+    const radius=(feature:GeoFeature)=>(network?busSize(feature,instance.getZoom())/2:pointRadius(feature,props.settings,max,instance.getZoom()))+3.5;
     const rings=L.geoJSON(marked,{
       style:()=>({color:'#16332B',weight:2,fill:false,interactive:false}),
-      pointToLayer:(feature,position)=>L.circleMarker(position,{radius:radius(feature),color:'#16332B',weight:2,fill:false,interactive:false}),
+      pointToLayer:(feature,position)=>L.circleMarker(network?displayPoint(instance,feature):position,{radius:radius(feature),color:'#16332B',weight:2,fill:false,interactive:false}),
     }).addTo(instance);
     const resizeRings=()=>rings.eachLayer(layer=>{
-      if(layer instanceof L.CircleMarker) layer.setRadius(radius((layer as L.CircleMarker & {feature:GeoFeature}).feature));
+      if(layer instanceof L.CircleMarker){
+        const feature=(layer as L.CircleMarker & {feature:GeoFeature}).feature;
+        if(network)layer.setLatLng(displayPoint(instance,feature));
+        layer.setRadius(radius(feature));
+      }
     });
     instance.on('zoomend',resizeRings);
     return ()=>{instance.off('zoomend',resizeRings);rings.remove();};

@@ -10,19 +10,28 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 import pandas as pd
 
-from ...standard.plot import CATEGORY_COLORS
 from ...visualization import configure_matplotlib, resolve_plot_settings
+from ...visualization.energy import energy_style
 from ...visualization.labels import class_label, text
 from .model import UnitCommitmentResult
 
 
-STORAGE_ALIASES = {
-    "battery": "battery_storage", "battery_storage": "battery_storage",
-    "pumped_hydro": "pumped_storage", "pumped_storage": "pumped_storage",
-    "compressed_air": "compressed_air_storage", "compressed_air_storage": "compressed_air_storage",
-    "thermal_storage": "thermal_storage", "capacitor_storage": "capacitor_storage",
-}
-
+def dispatch_options(prepared: dict) -> dict[str, list[str]]:
+    """Group selectable classes, including idle assets and active storage directions."""
+    generation = set(prepared["generation"].columns)
+    other = generation & {"imports", "load_shedding"}
+    charge = prepared["storage_charge"]
+    discharge = prepared["storage_discharge"]
+    return {
+        "generation": sorted(generation - other),
+        "storage": sorted(set(charge.columns) | set(discharge.columns)),
+        "load": ["load", "load_storage"],
+        "other_series": sorted(other),
+        "storage_directions": [
+            *[f"{name} charge" for name in charge if charge[name].sum() < 0],
+            *[f"{name} discharge" for name in discharge if discharge[name].sum() > 0],
+        ],
+    }
 
 
 def plot_dispatch(
@@ -32,11 +41,18 @@ def plot_dispatch(
     end: object = None,
     admin_uids: str | Iterable[str] | None = None,
     spatial_uids: str | Iterable[str] | None = None,
+    highlight: str | Iterable[str] | None = None,
     figsize: tuple[float, float] = (12, 6),
     title: str | None = None,
     language: str | None = None,
 ) -> Figure:
-    """Plot load, class dispatch, storage charging, and load shedding."""
+    """Plot dispatch, optionally keeping only selected series in color.
+
+    Pass one ID or a list, e.g. ["solar", "wind", "storage", "load"].
+    A storage class selects both charging and discharging. "generation"
+    selects generators excluding imports and load shedding. "load" selects
+    both demand curves. None or an empty selection keeps the original palette.
+    """
 
     settings = resolve_plot_settings(language=language)
     configure_matplotlib(settings)
@@ -60,8 +76,9 @@ def plot_dispatch(
     positive = positive.loc[:, positive.sum().gt(0)]
     load = prepared["load"]
 
+    palette = _dispatch_palette(positive.columns, charging.columns, dispatch_options(prepared), highlight)
+    colors = [palette[name] for name in positive.columns]
     figure, axis = plt.subplots(figsize=figsize)
-    colors = [_color(name, index) for index, name in enumerate(positive.columns)]
     if not positive.empty:
         axis.stackplot(
             snapshots, positive.to_numpy().T,
@@ -71,15 +88,16 @@ def plot_dispatch(
     if not charging.empty:
         axis.stackplot(
             snapshots, -charging.to_numpy().T,
-            colors=[_color(f"{name} charge", 0) for name in charging.columns],
+            colors=[palette[f"{name} charge"] for name in charging.columns],
             alpha=0.86, linewidth=0,
         )
-    axis.plot(snapshots, load, color="black", linewidth=1.35, zorder=5)
+    axis.plot(snapshots, load, color=palette["load"], linewidth=1.35, zorder=5)
     axis.plot(
         snapshots, load + charging_total,
-        color="#697277", linewidth=0.9, linestyle="--", zorder=5,
+        color=palette["load_storage"], linewidth=0.9, linestyle="--", zorder=5,
     )
     axis.axhline(0, color="#737c77", linewidth=0.55)
+    axis.margins(x=0)
     axis.set(
         title=title or text("uc_title", language),
         xlabel=text("time", language),
@@ -94,14 +112,14 @@ def plot_dispatch(
                 )
                 for name, color in zip(positive.columns, colors, strict=True)
             ],
-            Line2D([], [], color="black", label=text("load", language)),
+            Line2D([], [], color=palette["load"], label=text("load", language)),
             Line2D(
-                [], [], color="#697277", linestyle="--",
+                [], [], color=palette["load_storage"], linestyle="--",
                 label=text("load_storage", language),
             ),
         ]
     handles.extend(
-        Patch(facecolor=_color(f"{name} charge", 0),
+        Patch(facecolor=palette[f"{name} charge"],
               label=_dispatch_label(f"{name} charge", language))
         for name in charging.columns
     )
@@ -150,14 +168,14 @@ def prepare_dispatch_data(
     ).to_pandas().fillna(0)
     storage_class = data["storage_carrier"].sel(
         storage_uid=storage
-    ).to_series().map(_storage_class)
+    ).to_series().map(_base_class)
     storage_discharge = storage_power.clip(lower=0).T.groupby(storage_class).sum().T
     storage_charge = storage_power.clip(upper=0).T.groupby(storage_class).sum().T
     if "thermal_output_mw" in data:
-        thermal = data["thermal_output_mw"].where(
-            data.thermal_bus.isin(list(buses)), 0
-        ).sum("thermal_uid").to_pandas()
-        storage_discharge["thermal_storage"] = storage_discharge.get("thermal_storage", 0) + thermal
+        in_scope = data.thermal_bus.isin(list(buses))
+        if in_scope.any().compute().item():
+            thermal = data["thermal_output_mw"].where(in_scope, 0).sum("thermal_uid").to_pandas()
+            storage_discharge["thermal_storage"] = storage_discharge.get("thermal_storage", 0) + thermal
 
     load_bus = data["load_bus"].to_series()
     load_uid = load_bus.index[load_bus.isin(buses)]
@@ -168,6 +186,8 @@ def prepare_dispatch_data(
         for direction, bus_coordinate in (("import", "link_bus1"), ("export", "link_bus0")):
             selected = data.link_uid.where(
                 ((data.link_interface_direction == direction) & data[bus_coordinate].isin(list(buses))).compute(), drop=True)
+            if not selected.size:
+                continue
             exchange = data["link_p0_mw"].sel(link_uid=selected).sum("link_uid").to_pandas()
             if direction == "import":
                 generation["imports"] = exchange
@@ -205,22 +225,39 @@ def _base_class(carrier: object) -> str:
     return str(carrier).split(":", 1)[0]
 
 
-def _storage_class(carrier: object) -> str:
-    for part in str(carrier).split(":"):
-        if part in STORAGE_ALIASES:
-            return STORAGE_ALIASES[part]
-    return "other_storage"
+def _dispatch_palette(positive, charging, groups, highlight):
+    colors = {name: _color(name) for name in positive}
+    colors.update({f"{name} charge": energy_style(name).color for name in charging})
+    colors.update(load="black", load_storage="#697277")
+    selected = {highlight} if isinstance(highlight, str) else set(() if highlight is None else highlight)
+    if not selected:
+        return colors
+
+    available = set(groups).union(*groups.values())
+    unknown = selected - available
+    if unknown:
+        raise ValueError(f"Unknown dispatch highlight {sorted(unknown)}. Available IDs: {sorted(available)}")
+    for group, members in groups.items():
+        if group in selected:
+            selected.update(members)
+
+    # Use the same gray for both directions of a storage technology.
+    bases = {name: name.removesuffix(" discharge").removesuffix(" charge") for name in colors}
+    muted = list(dict.fromkeys(base for name, base in bases.items()
+                               if name not in selected and base not in selected and name not in ("load", "load_storage")))
+    gray = {base: str(0.26 + 0.62 * i / max(1, len(muted) - 1)) for i, base in enumerate(muted)}
+    accents = {"load": "#0057b8", "load_storage": "#b42357"}
+    for name, base in bases.items():
+        if name in selected or base in selected:
+            colors[name] = accents.get(base, colors[name])
+        else:
+            colors[name] = gray.get(base, "#151515" if name == "load" else "#555555")
+    return colors
 
 
-def _color(name: str, index: int):
-    base = name.removesuffix(" discharge").removesuffix(" charge")
-    if base == "load_shedding":
-        return "#c75450"
-    if base == "imports":
-        return "#6f8fbd"
-    if name.endswith((" discharge", " charge")):
-        return CATEGORY_COLORS.get(base, "#8a8f8d")
-    return CATEGORY_COLORS.get(base, plt.colormaps["tab20"](index % 20))
+def _color(name: str, index: int = 0) -> str:
+    """Keep the notebook's index argument, but assign colors by class only."""
+    return energy_style(name.removesuffix(" discharge").removesuffix(" charge")).color
 
 
 def _dispatch_label(name: object, language: str) -> str:
